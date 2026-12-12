@@ -16,6 +16,9 @@ let draft = [];
 let selected = -1;
 let paintedChoices = '';
 let pipWindow;
+const seats = ['本人', '下家', '对家', '上家'];
+let table = {enabled: false, manual: false, used: false, context: null, note: ''};
+let tableHand = '';
 
 setupTiles();
 // The tile symbols must travel with the sidebar into the floating document.
@@ -91,7 +94,7 @@ function renderChoices(candidates) {
 
 function render(state) {
   current = state;
-  const {source, sharing, status, hand, candidates, message, note, ms} = state;
+  const {source, sharing, status, hand, candidates, message, note} = state;
   const live = sharing && source === 'live';
   const manual = source === 'manual';
   const connecting = status === 'connecting';
@@ -125,7 +128,8 @@ function render(state) {
     showText('best', '');
     showText('stats', '');
   }
-  const title = connecting && (sharing || source === 'image') ? '正在读取画面' : names[status];
+  let title = connecting && (sharing || source === 'image') ? '正在读取画面' : names[status];
+  if (status === 'checking' && message?.includes('本人已立直')) title = '本人已立直';
   showText('headline', editing ? '手动校正' : best ? '' : title || '等待手牌');
   const prompt = sharing ? '自动分析已暂停，确认后需手动恢复直播。' : '只录入手中的牌，不含已固定的面子。';
   const restriction = state.call_limits?.length
@@ -134,7 +138,7 @@ function render(state) {
   const hint = message || (status === 'idle' ? intro : '');
   showText('message', editing ? prompt : best ? alert : hint);
   showText('reason', best && best.reason);
-  showText('note', !editing && (status !== 'complete' || note?.includes('食替')) && note);
+  showText('note', !editing && (status !== 'complete' || state.context_used || note?.includes('食替')) && note);
   renderChoices(best ? candidates : []);
   if (!editing) showHand(hand, best ? best.index : -1);
 
@@ -142,10 +146,11 @@ function render(state) {
   get('preview').hidden = !preview;
   get('no-preview').hidden = preview;
   get('band-settings').hidden = editing || !preview || manual;
-  showText('duration', !editing && Number.isFinite(ms) ? `本机分析 ${Math.round(ms)} ms` : '');
+  if (source === 'idle' || connecting) hideTableEditor();
+  renderTable(table);
 }
 
-const source = createSource({canvas: get('preview'), onState: render});
+const source = createSource({canvas: get('preview'), onState: render, onTable: renderTable});
 render(current);
 get('share').addEventListener('click', () => source.start());
 get('stop').addEventListener('click', () => {
@@ -205,6 +210,119 @@ function encode(hand) {
   return runs.map(run => run.digits + run.suit).join('');
 }
 
+function canApplyTable() {
+  return !editing && (['ready', 'complete'].includes(current.status) ||
+    (current.status === 'checking' && current.message?.includes('本人已立直')));
+}
+
+function renderTable(data) {
+  table = data;
+  const {enabled, manual, used, context, note, tableMs} = data;
+  const times = [];
+  if (Number.isFinite(current.ms)) times.push(`手牌 ${Math.round(current.ms)} ms`);
+  if (enabled && Number.isFinite(tableMs)) times.push(`桌面 ${Math.round(tableMs)} ms`);
+  showText('duration', !editing && times.join(' · '));
+  get('table-section').hidden = editing;
+  get('table-section').dataset.used = String(used);
+  get('table-auto').checked = enabled;
+  get('clear-table').hidden = !manual;
+  get('edit-table').disabled = !canApplyTable() && !context;
+  get('edit-table').title = canApplyTable() || context ? '查看或校正当前桌况' : '请先录入或识别出牌手牌';
+  get('edit-table').textContent = context ? '查看校正' : '手动补录';
+  let label = '仅手牌';
+  if (enabled) label = ['image', 'live'].includes(current.source) ? '识别中' : '待共享';
+  if (context) label = used ? '已计入' : '待核对';
+  if (note && !context) label = '仅手牌';
+  if (manual) label = used ? '手动已计入' : '手动校正';
+  showText('table-state', label);
+  showText('table-hint', note);
+  get('table-privacy').hidden = manual;
+  get('table-facts').hidden = !context;
+  if (context) {
+    const indicators = context.indicators || [];
+    get('indicators').innerHTML = indicators.length
+      ? '指示牌 ' + indicators.map(tile).join('') : '指示牌未确认';
+    const count = (context.rivers || []).reduce((sum, river) => sum + river.length, 0);
+    showText('river-count', `已读河牌 ${count} 张`);
+    const threats = seats.filter((_, i) => context.riichi?.[i]);
+    showText('riichi-seats', threats.length ? threats.join('、') + '立直' : '');
+  } else {
+    get('indicators').replaceChildren();
+    showText('river-count', '');
+    showText('riichi-seats', '');
+  }
+  if (!get('table-editor').hidden) {
+    const valid = canApplyTable() && current.hand.join(',') === tableHand;
+    get('apply-table').disabled = !valid;
+    if (!valid) showText('table-error', '当前手牌不可用或已变化，请重新打开校正。');
+  }
+}
+
+seats.forEach((seat, i) => {
+  get('rivers').insertAdjacentHTML('beforeend', `<div class="river">
+    <label>${seat}牌河<input id="river-${i}" type="text" maxlength="320"></label>
+    <label><input id="riichi-${i}" type="checkbox" aria-label="${seat}立直">立直</label>
+  </div>`);
+});
+for (const field of get('table-editor').querySelectorAll('input[type=text]')) {
+  field.autocomplete = 'off';
+  field.spellcheck = false;
+  field.autocapitalize = 'off';
+}
+
+function hideTableEditor() {
+  get('table-editor').reset();
+  get('table-editor').hidden = true;
+  get('edit-table').setAttribute('aria-expanded', 'false');
+  showText('table-error', '');
+}
+
+get('table-auto').addEventListener('change', event => {
+  hideTableEditor();
+  source.setTable(event.target.checked);
+});
+get('clear-table').addEventListener('click', () => {
+  hideTableEditor();
+  source.setTable(false);
+});
+get('edit-table').addEventListener('click', () => {
+  if (!get('table-editor').hidden) return hideTableEditor();
+  tableHand = current.hand.join(',');
+  const data = table.context || {};
+  get('indicator-input').value = encode(data.indicators || []);
+  get('meld-input').value = encode(data.melds || []);
+  seats.forEach((_, i) => {
+    get(`river-${i}`).value = encode(data.rivers?.[i] || []);
+    get(`riichi-${i}`).checked = Boolean(data.riichi?.[i]);
+  });
+  get('table-editor').hidden = false;
+  get('edit-table').setAttribute('aria-expanded', 'true');
+  renderTable(table);
+});
+get('cancel-table').addEventListener('click', hideTableEditor);
+get('table-editor').addEventListener('submit', event => {
+  event.preventDefault();
+  try {
+    const indicators = decode(get('indicator-input').value);
+    const melds = decode(get('meld-input').value);
+    const rivers = seats.map((_, i) => decode(get(`river-${i}`).value));
+    const riichi = seats.map((_, i) => get(`riichi-${i}`).checked);
+    if (indicators.length > 5) throw Error('宝牌指示牌最多 5 张。');
+    if (melds.length > 16) throw Error('本人副露最多 16 张。');
+    if (rivers.some(row => row.length > 136)) throw Error('河牌过多，请检查牌谱。');
+    if (!indicators.length && !melds.length && !rivers.some(row => row.length) && !riichi.some(Boolean)) {
+      throw Error('请至少填写一项桌况。');
+    }
+    if (!source.applyTable({indicators, melds, rivers, riichi}, tableHand)) {
+      throw Error('手牌已变化，请重新打开校正。');
+    }
+    hideTableEditor();
+    panel.scrollIntoView({block: 'start'});
+  } catch (error) {
+    showText('table-error', error.message);
+  }
+});
+
 function validate(hand) {
   if (hand.length > 14) return '手牌最多 14 张，点上方的牌可替换或删除。';
   const counts = new Map();
@@ -231,6 +349,7 @@ function updateDraft(writeInput = true) {
 }
 
 function beginEdit(index = -1) {
+  hideTableEditor();
   draft = [...current.hand];
   selected = index;
   editing = true;
@@ -338,8 +457,11 @@ get('pin').addEventListener('click', async () => {
   try {
     pipWindow = await window.documentPictureInPicture.requestWindow({width: 408, height: 760});
     pipWindow.addEventListener('pagehide', dock, {once: true});
-    const css = document.querySelector('link[rel="stylesheet"]').cloneNode();
-    css.href = document.querySelector('link[rel="stylesheet"]').href;
+    // The local stylesheet has already loaded. Copy the rules synchronously
+    // so a new floating window never shows an unstyled, full-size canvas.
+    const sheet = document.querySelector('link[rel="stylesheet"]').sheet;
+    const css = pipWindow.document.createElement('style');
+    css.textContent = Array.from(sheet.cssRules, rule => rule.cssText).join('\n');
     pipWindow.document.head.append(css);
     pipWindow.document.documentElement.lang = 'zh-CN';
     pipWindow.document.body.className = 'floating';

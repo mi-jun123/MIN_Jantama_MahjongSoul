@@ -1,5 +1,7 @@
 // The stream stays in this browser. Only the selected band goes to loopback.
 // Every switch invalidates in-flight responses, even if an old fetch finishes later.
+import { createTable } from './live-table.js';
+
 const initial = {
   source: 'idle', sharing: false, status: 'idle', hand: [], candidates: [], note: '', ms: null,
   message: '先打开网页版雀魂，再共享它的标签页。支持默认牌面和猫咪牌面。',
@@ -123,7 +125,7 @@ function addedTile(before, after) {
   return remaining[0];
 }
 
-export function createSource({canvas, onState}) {
+export function createSource({canvas, onState, onTable = () => {}}) {
   const video = document.createElement('video');
   video.muted = true;
   video.playsInline = true;
@@ -139,17 +141,18 @@ export function createSource({canvas, onState}) {
   let top = 0.72, bottom = 1, source = 'idle', lastTime = -1, lastFrame = 0;
   let baseline = null, revision = 0, frame = 0, sent = 0, busy = false;
   let recheckAt = 0, expiresAt = 0, retryAt = 0;
-  let waitingHand = null, decisionHand = '', extra = null, callResult = null;
+  let waitingHand = null, decisionHand = '', extra = null, callResult = null, callPrior = null;
   let historyUntil = 0;
   function clearHistory() {
     waitingHand = null;
     decisionHand = '';
     extra = null;
     callResult = null;
+    callPrior = null;
     historyUntil = 0;
   }
   let lastKey = '';
-  const emit = update => {
+  const publish = update => {
     const state = {...initial, source, sharing: !!stream, ...update};
     // Avoid replacing focusable tiles or repeating screen reader announcements.
     const key = JSON.stringify({...state, ms: null});
@@ -158,6 +161,8 @@ export function createSource({canvas, onState}) {
       onState(state);
     }
   };
+  const table = createTable({publish, onTable});
+  const emit = table.observe;
 
   function cancelSample() {
     if (timer) timer.owner.clearTimeout(timer.id);
@@ -166,6 +171,7 @@ export function createSource({canvas, onState}) {
 
   function invalidate() {
     epoch++;
+    table.reset();
     clearHistory();
     cancelSample();
     controller?.abort();
@@ -197,7 +203,8 @@ export function createSource({canvas, onState}) {
   }
 
   function draw(frame, w, h) {
-    const [x, y, width, height, rowOnly] = contentBounds(frame, w, h, probe);
+    const bounds = contentBounds(frame, w, h, probe);
+    const [x, y, width, height, rowOnly] = bounds;
     const from = rowOnly ? 0 : top, to = rowOnly ? 1 : bottom;
     const start = y + Math.round(height * from);
     const size = y + Math.round(height * to) - start;
@@ -209,10 +216,13 @@ export function createSource({canvas, onState}) {
       0, 0, targetWidth, targetHeight);
     // Default band is 72–100%. Watch the bottom 15% of the full board,
     // or all of a manually narrowed strip. The recognizer sees the full band.
-    if (!stream) return;
+    if (!stream) {
+      table.inspect(frame, bounds);
+      return;
+    }
     const tail = rowOnly ? 0 : Math.max(0, targetHeight - Math.round(height * scale * 0.15));
     pixels.drawImage(canvas, 0, tail, targetWidth, targetHeight - tail, 0, 0, thumb.width, thumb.height);
-    return pixels.getImageData(0, 0, thumb.width, thumb.height).data;
+    return {snapshot: pixels.getImageData(0, 0, thumb.width, thumb.height).data, bounds};
   }
 
   async function call(kind, body, token, hand = []) {
@@ -272,6 +282,9 @@ export function createSource({canvas, onState}) {
       return;
     }
     const key = state.hand.join(',');
+    if (table.needsFrame(key)) {
+      table.inspect(video, contentBounds(video, video.videoWidth, video.videoHeight, probe));
+    }
     const confirmed = previous === key;
     previous = key;
     if (!confirmed) recheckAt = 0;
@@ -293,6 +306,7 @@ export function createSource({canvas, onState}) {
     if (decisionHand !== key) {
       const before = waitingHand;
       callResult = null;
+      callPrior = null;
       if (before && before.length === state.hand.length + 2) {
         // Never paint the unrestricted /frame result while kuikae is being
         // checked. A stale response must not establish the new decision.
@@ -300,6 +314,7 @@ export function createSource({canvas, onState}) {
         const checked = await call('hand', body, token, state.hand);
         if (!checked || token !== epoch || captured !== revision) return;
         callResult = checked;
+        callPrior = before;
       }
       extra = addedTile(before, state.hand);
       waitingHand = null;
@@ -310,7 +325,7 @@ export function createSource({canvas, onState}) {
     const result = callResult || state;
     historyUntil = performance.now() + 2 * recheckPeriod;
     expiresAt = performance.now() + staleAfter;
-    emit({...result, added: extra, ms: state.ms});
+    emit({...result, added: extra, ms: state.ms}, callPrior);
   }
 
   // Keep only one request in flight. The canvas always contains the newest frame.
@@ -360,6 +375,7 @@ export function createSource({canvas, onState}) {
       const stamp = video.getVideoPlaybackQuality?.().totalVideoFrames || video.currentTime;
       if (expiresAt && started >= expiresAt) {
         previous = '';
+        table.reset();
         clearHistory();
         expiresAt = 0;
         emit({status: 'checking', message: '画面未更新，暂停建议。'});
@@ -368,6 +384,7 @@ export function createSource({canvas, onState}) {
         if (track.muted || started - lastFrame > staleAfter) {
           if (baseline) {
             baseline = null;
+            table.reset();
             clearHistory();
             revision++;
             sent = frame;
@@ -380,7 +397,7 @@ export function createSource({canvas, onState}) {
       }
       lastTime = stamp;
       lastFrame = started;
-      const snapshot = draw(video, video.videoWidth, video.videoHeight);
+      const {snapshot, bounds} = draw(video, video.videoWidth, video.videoHeight);
       frame++;
       const change = handChange(snapshot, baseline);
       if (change !== 'same') {
@@ -391,10 +408,12 @@ export function createSource({canvas, onState}) {
       // confirmed hand. Any changed recognition still needs two matching frames.
       if (change === 'change') {
         revision++;
+        table.reset();
         previous = '';
         expiresAt = 0;
         if (started >= retryAt) emit({status: 'checking', message: loading});
       }
+      table.inspect(video, bounds);
       analyze(token);
     } catch {
       previous = '';
@@ -520,7 +539,14 @@ export function createSource({canvas, onState}) {
     }
   }
 
+  function setTable(enabled) {
+    table.enable(enabled);
+    if (enabled && still && source === 'image') {
+      table.inspect(still, contentBounds(still, still.width, still.height, probe));
+    }
+  }
+
   window.addEventListener('pagehide', release);
   queueMicrotask(() => { if (!epoch) emit({}); });
-  return {start, stop, image, manual, pause, resume, setBand, relocate};
+  return {start, stop, image, manual, pause, resume, setBand, relocate, setTable, applyTable: table.apply};
 }

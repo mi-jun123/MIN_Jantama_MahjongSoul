@@ -97,6 +97,40 @@
       </form>
     </section>
 
+    <section id="table-section" aria-label="桌面分析">
+      <div class="row">
+        <label class="switch">
+          <input id="table-auto" type="checkbox" role="switch" aria-describedby="table-privacy">
+          <span aria-hidden="true"></span>桌面分析
+        </label>
+        <span id="table-state">仅手牌</span>
+        <button type="button" class="plain" id="clear-table" hidden>清除</button>
+        <button type="button" class="plain" id="edit-table" aria-controls="table-editor"
+          aria-expanded="false">手动补录</button>
+      </div>
+      <p id="table-privacy">开启后另取左上宝牌区和中央牌河区，仅发往本机。</p>
+      <div id="table-facts" hidden>
+        <span id="indicators"></span>
+        <span id="river-count"></span>
+        <span id="riichi-seats"></span>
+      </div>
+      <p id="table-hint" role="status" hidden></p>
+      <form id="table-editor" hidden>
+        <p>使用紧凑牌谱，m 万、p 筒、s 索、z 字牌、0 赤五。1–7z 依次为东南西北白发中。未知项留空。</p>
+        <div class="table-fields">
+          <label>宝牌指示牌<input id="indicator-input" type="text" placeholder="例如 4s" maxlength="22"></label>
+          <label>本人副露<input id="meld-input" type="text" placeholder="含刚吃碰的牌" maxlength="64"></label>
+        </div>
+        <div id="rivers"></div>
+        <p>牌河不重复填写已被鸣走的牌。确认后停止自动桌面分析，补录仅用于当前手牌。</p>
+        <p id="table-error" role="alert" hidden></p>
+        <div class="actions">
+          <button type="button" id="cancel-table">取消</button>
+          <button type="submit" id="apply-table" class="gold">确认桌况</button>
+        </div>
+      </form>
+    </section>
+
     <section id="choices" aria-label="进张与备选" hidden>
       <details id="improvements">
         <summary></summary>
@@ -109,7 +143,7 @@
     <section class="preview-section" aria-labelledby="preview-title">
       <div class="row">
         <h2 id="preview-title">手牌区域预览</h2>
-        <span id="duration"></span>
+        <span id="duration" title="本机处理用时，不含采集与传输"></span>
       </div>
       <div class="crop">
         <canvas id="preview" width="720" height="108" aria-label="共享画面或截图中的手牌区域"></canvas>
@@ -124,8 +158,8 @@
       </details>
     </section>
     <footer>
-      <p>仅按自己的手牌计算牌效，未考虑立直、宝牌指示牌或牌河。</p>
-      <p>仅在本机分析，不自动出牌。请在允许辅助的练习中使用。</p>
+      <p>牌面和立直可能漏识，出牌前请核对桌面。</p>
+      <p>仅本机分析，不自动出牌。仅限允许辅助的练习。</p>
       <nav><a href="/">本地对练</a><a href="/field.html">实战记录</a></nav>
     </footer>
   </main>

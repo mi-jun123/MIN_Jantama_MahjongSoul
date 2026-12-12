@@ -10,6 +10,8 @@ HAND = "1m 2m 3m 4p 5pr 5p 6s 7s 8s E E W N C".split()
 COMPACT = "123m405p678s11347z"
 BEFORE_CHI = "1m 3m 6m 8m 9m 3p 4p 5p 6p 6s 8s F F".split()
 AFTER_CHI = "1m 3m 6m 8m 9m 3p 6p 6s 8s F F".split()
+DEFENSE_HAND = "1m 3m 4m 7m 9m 1p 3p 4p 9p 5sr 8s 9s P E".split()
+TABLE = {"indicators": ["4s"], "rivers": [[], ["1m"], [], []], "riichi": [False, True, False, False]}
 
 # Only the camera and recognition boundary are simulated. Frames go through the
 # real browser crop, JPEG encoding, stability gate, controls and rendering.
@@ -20,7 +22,7 @@ frame.height = 540;
 const c = frame.getContext('2d');
 const mock = window.capture = {
     lift: 0, count: 14, calls: 0, frozen: false, fail: false, hold: 0, states: [],
-    decisions: [], shown: [],
+    decisions: [], shown: [], masks: [], reads: 0,
 };
 function draw() {
     if (mock.frozen) return;
@@ -49,7 +51,29 @@ navigator.mediaDevices.getDisplayMedia = async options => {
     return stream;
 };
 const real = window.fetch.bind(window);
+const copy = CanvasRenderingContext2D.prototype.drawImage;
+CanvasRenderingContext2D.prototype.drawImage = function(...args) {
+    if (this.canvas.width === 1440 && this.canvas.height === 810) mock.reads++;
+    return copy.apply(this, args);
+};
 window.fetch = async (url, options) => {
+    if (url === '/api/live/table') {
+        const data = await createImageBitmap(options.body);
+        const view = document.createElement('canvas');
+        view.width = data.width;
+        view.height = data.height;
+        const ctx = view.getContext('2d', {willReadFrequently:true});
+        copy.call(ctx, data, 0, 0);
+        data.close();
+        const points = [[8,8], [710,410], [740,135], [310,120], [230,190], [350,400],
+                        [1090,400], [740,675], [900,752], [1320,100], [492,105], [948,105], [740,72]];
+        const colors = points.map(([x, y]) => ctx.getImageData(x,y,1,1).data[1] > 25);
+        mock.masks.push([options.body.type, view.width, view.height, ...colors]);
+        const info = mock.context;
+        if (mock.delayTable) await new Promise(resolve => {mock.releaseTable = resolve});
+        if (mock.failTable) throw new TypeError("Table service offline");
+        return Response.json({context: info, ms:4, note:info ? '' : '牌河未确认'});
+    }
     if (url === '/api/live/hand' && JSON.parse(options.body).previous) {
         mock.decisions.push(JSON.parse(options.body));
         const response = await real(url, options);
@@ -344,6 +368,120 @@ def test_one_waiting_frame_is_not_a_trusted_call_baseline(sidebar, base_url):
     assert "未核对食替" in page.locator("#note").inner_text()
 
 
+def test_manual_public_tiles_and_own_riichi(sidebar):
+    page = sidebar
+    page.set_viewport_size({"width": 320, "height": 720})
+    page.locator("#edit").click()
+    page.locator("#hand-input").fill("13479m1349p089s51z")
+    page.locator("#apply-hand").click()
+    status(page, "ready")
+    assert "东" in page.locator("#best").inner_text()
+    page.locator("#edit-table").click()
+    page.locator("#indicator-input").fill("8z")
+    page.locator("#apply-table").click()
+    assert page.locator("#table-error").is_visible()
+    page.locator("#indicator-input").fill("4s")
+    page.locator("#river-1").fill("1m")
+    page.locator("#riichi-1").check()
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    with page.expect_request("**/api/live/hand") as req:
+        page.locator("#apply-table").click()
+    assert req.value.post_data_json == {"hand": DEFENSE_HAND, "context": {**TABLE, "melds": []}}
+    page.locator('#table-section[data-used="true"]').wait_for()
+    assert "一万" in page.locator("#best").inner_text()
+    assert "立直家现物" in page.locator("#reason").inner_text()
+    assert "宝牌五索" in page.locator("#note").inner_text()
+    page.locator("#edit-table").click()
+    page.locator("#riichi-0").check()
+    page.locator("#apply-table").click()
+    status(page, "checking")
+    assert "本人已立直" in page.locator("#message").inner_text()
+    assert page.locator("#answer").is_hidden()
+    page.locator("#clear-table").click()
+    status(page, "ready")
+    assert "东" in page.locator("#best").inner_text()
+    page.locator("#edit-table").click()
+    page.locator("#indicator-input").fill("1111m")
+    page.locator("#apply-table").click()
+    page.wait_for_function("document.querySelector('#table-hint').innerText.includes('未通过')")
+    assert page.locator("#table-facts").is_hidden()
+    assert "东" in page.locator("#best").inner_text()
+    assert not page.evaluate("capture.reads")
+
+
+def test_table_crop_is_opt_in_masked_and_falls_back_on_failure(sidebar, base_url):
+    page = sidebar
+    data = page.request.post(base_url + "api/live/hand", data={"hand": DEFENSE_HAND}).json()
+    page.evaluate("([hand,t]) => {capture.ready = hand; capture.context = t}", [data, TABLE])
+    page.locator("#share").click()
+    status(page, "ready")
+    assert not page.locator("#table-auto").is_checked()
+    assert not page.evaluate("capture.reads || capture.masks.length")
+    page.locator("#table-auto").check()
+    page.locator('#table-section[data-used="true"]').wait_for()
+    assert page.evaluate("capture.masks[0]") == ["image/jpeg", 1440, 810, *([True] * 3), *([False] * 10)]
+    assert "一万" in page.locator("#best").inner_text()
+    assert "下家立直" in page.locator("#riichi-seats").inner_text()
+    assert "桌面 4 ms" in page.locator("#duration").inner_text()
+    page.evaluate("capture.failTable = true")
+    page.wait_for_function("document.querySelector('#table-hint').innerText.includes('暂不可用')")
+    assert "东" in page.locator("#best").inner_text()
+    assert page.locator("#table-facts").is_hidden()
+    assert "桌面" not in page.locator("#duration").inner_text()
+    page.evaluate("capture.failTable = false; capture.delayTable = true")
+    page.wait_for_function("!!capture.releaseTable")
+    page.locator("#table-auto").uncheck()
+    before = page.evaluate("capture.reads")
+    page.evaluate("capture.releaseTable(); capture.count = 13")
+    status(page, "waiting")
+    assert not page.locator("#table-facts").is_visible()
+    assert page.evaluate("capture.reads") == before
+
+
+def test_table_context_keeps_kuikae_guard_and_rejects_stale_data(sidebar, base_url):
+    page = sidebar
+    start_call_scene(page, base_url)
+    page.evaluate("capture.delayDecision = false; capture.context = {indicators:['1m']}")
+    page.locator("#table-auto").check()
+    page.evaluate("capture.count = 11")
+    status(page, "ready")
+    page.locator('#table-section[data-used="true"]').wait_for()
+    assert page.evaluate("capture.decisions.at(-1)") == {
+        "hand": AFTER_CHI,
+        "previous": BEFORE_CHI,
+        "context": {"indicators": ["1m"]},
+    }
+    assert "三筒、六筒" in page.locator("#message").inner_text()
+    assert not {"建议打 三筒", "建议打 六筒"}.intersection(page.evaluate("capture.shown"))
+    page.evaluate("capture.context = null; capture.count = 10")
+    status(page, "waiting")
+    page.wait_for_function("document.querySelector('#table-hint').innerText.includes('未确认')")
+    assert page.locator("#table-facts").is_hidden()
+    assert page.locator("#answer").is_hidden()
+
+
+def test_table_refreshes_on_new_recognition_even_if_pixel_change_looks_like_hover(sidebar):
+    page = sidebar
+    page.evaluate("data => {capture.context = data}", TABLE)
+    page.locator("#table-auto").check()
+    page.locator("#share").click()
+    page.locator('#table-section[data-used="true"]').wait_for()
+    old = page.evaluate("capture.masks.length")
+    # Only a small vertical pixel displacement. A different hand is confirmed
+    # by the reader, so the previous table cannot carry to the new decision.
+    page.evaluate("""() => {
+        capture.ready = capture.other;
+        capture.lift = 12;
+        capture.context = null;
+    }""")
+    page.wait_for_function("n => capture.masks.length > n", arg=old)
+    page.wait_for_function("document.querySelector('#table-hint').innerText.includes('未确认')")
+    status(page, "ready")
+    assert "九筒" in page.locator("#hand button").nth(4).get_attribute("aria-label")
+    assert page.locator("#table-facts").is_hidden()
+    assert "立直家现物" not in page.locator("#reason").inner_text()
+
+
 def test_stale_response_freeze_and_network_recovery(sidebar):
     page = sidebar
     page.evaluate("capture.hold = 1")
@@ -389,8 +527,11 @@ def test_screenshot_crop_and_invalid_image(sidebar):
 
 def test_pip_preserves_tiles_and_source_across_window_changes(sidebar):
     page = sidebar
+    page.evaluate("t => capture.context = t", TABLE)
+    page.locator("#table-auto").check()
     page.locator("#share").click()
     status(page, "ready")
+    page.locator('#table-section[data-used="true"]').wait_for()
     if not page.evaluate("!!window.documentPictureInPicture"):
         page.locator("#pin").click()
         page.locator("#pin-hint").wait_for()
@@ -399,7 +540,16 @@ def test_pip_preserves_tiles_and_source_across_window_changes(sidebar):
         page.locator("#pin").click()
     pip = floating.value
     status(pip, "ready")
+    pip.wait_for_function("document.styleSheets.length > 0")
     assert pip.locator("#best-tile use").evaluate("node => node.getBBox().width > 0")
+    for width in (320, 360, 390, 410):
+        pip.set_viewport_size({"width": width, "height": 760})
+        pip.wait_for_function("width => innerWidth === width", arg=width)
+        assert pip.evaluate("document.documentElement.scrollWidth <= innerWidth"), width
+        assert pip.locator("#preview").evaluate(
+            "node => node.getBoundingClientRect().bottom <= innerHeight"
+        )
+        assert "下家立直" in pip.locator("#riichi-seats").inner_text()
     page.evaluate("capture.count = 13")
     status(pip, "waiting")
     pip.locator("#pin").click()

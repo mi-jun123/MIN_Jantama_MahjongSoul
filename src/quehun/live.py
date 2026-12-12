@@ -6,6 +6,7 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.concurrency import run_in_threadpool
 
+from .context import TableContext
 from .hand import analyze_hand, validate_waiting_hand
 from .vision import MAX_BYTES, Reading, VisionUnavailable, recognize
 
@@ -16,15 +17,22 @@ class Hand(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid")
     hand: list[str] = Field(min_length=1, max_length=14)
     previous: list[str] | None = None
+    context: TableContext | None = None
 
 
-def evaluate(reading: Reading, started: float, previous: list[str] | None = None) -> dict:
+def evaluate(
+    reading: Reading,
+    started: float,
+    previous: list[str] | None = None,
+    context: TableContext | None = None,
+) -> dict:
     hand = reading.tiles
     reply = {
         "status": "waiting",
         "hand": hand,
         "candidates": [],
         "call_limits": [],
+        "context_used": False,
         "note": "",
         "message": "",
     }
@@ -36,10 +44,12 @@ def evaluate(reading: Reading, started: float, previous: list[str] | None = None
                 validate_waiting_hand(hand)
                 reply["message"] = f"已识别 {len(hand)} 张，等待摸牌或鸣牌。"
             else:
-                reply.update(analyze_hand(hand, previous=previous))
+                reply.update(analyze_hand(hand, previous=previous, context=context))
                 reply["message"] = {
                     "complete": "手牌已成和牌形，请核对桌面提示。",
-                    "checking": "未找到可打的立牌，请核对前后手牌。",
+                    "checking": "本人已立直，暂停切牌建议。"
+                    if context and context.riichi[0]
+                    else "未找到可打的立牌，请核对前后手牌。",
                     "ready": "请核对手牌和当前可打的牌。",
                 }[reply["status"]]
         except ValueError as exc:
@@ -50,7 +60,7 @@ def evaluate(reading: Reading, started: float, previous: list[str] | None = None
 
 @router.post("/hand")
 def hand(entry: Hand):
-    return evaluate(Reading(entry.hand), perf_counter(), entry.previous)
+    return evaluate(Reading(entry.hand), perf_counter(), entry.previous, entry.context)
 
 
 def _frame(data: bytes):
@@ -64,13 +74,29 @@ def _frame(data: bytes):
     return evaluate(reading, started)
 
 
-@router.post("/frame")
-async def frame(request: Request):
+async def _upload(request: Request) -> bytes:
     if request.headers.get("content-type", "").split(";", 1)[0] not in ("image/jpeg", "image/png"):
-        raise HTTPException(415, "请提交手牌区域的 JPEG 或 PNG。")
+        raise HTTPException(415, "请提交识别区域的 JPEG 或 PNG。")
     body = bytearray()
     async for chunk in request.stream():
         if len(body) + len(chunk) > MAX_BYTES:
             raise HTTPException(413, "手牌图像过大，请调小识别范围。")
         body.extend(chunk)
-    return await run_in_threadpool(_frame, bytes(body))
+    return bytes(body)
+
+
+@router.post("/frame")
+async def frame(request: Request):
+    return await run_in_threadpool(_frame, await _upload(request))
+
+
+@router.post("/table")
+async def table(request: Request):
+    from .table_vision import inspect_table
+
+    try:
+        return await run_in_threadpool(inspect_table, await _upload(request))
+    except VisionUnavailable as exc:
+        raise HTTPException(503, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc

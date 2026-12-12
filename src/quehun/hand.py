@@ -5,6 +5,7 @@ from collections import Counter
 from riichienv import calculate_shanten
 
 from .analysis import KINDS
+from .context import TableContext, safety_label
 from .game import tile, tile_name
 
 _FACES = tuple(KINDS)
@@ -94,6 +95,34 @@ def _retention(kind: int, own: Counter[int]) -> tuple:
     return not isolated, not honor, 4 - abs(kind % 9 - 4) if not honor else 0
 
 
+def _context_inventory(
+    hand: list[str],
+    visible: list[str],
+    previous: list[str] | None,
+    blocked: list[int],
+    table: TableContext,
+) -> dict[int, list[int]]:
+    extras = [*visible, *table.visible]
+    _validate(extras, "桌面牌")
+    _, unseen = _inventory(hand, extras)
+    includes_call = table.includes_call(hand, previous, blocked)
+    if blocked and not includes_call:
+        inferred = _infer_call(hand, previous, extras)
+        if not inferred:
+            raise ValueError("桌面牌与刚吃碰的牌冲突")
+        unseen = inferred[1]
+    return unseen
+
+
+def _discarded_wait(after: list[int], river: set[int]) -> bool:
+    # A discarded wait causes furiten even if all copies of that wait are out.
+    for k in river:
+        copy = next((i for i in range(4 * k, 4 * k + 4) if i not in after), None)
+        if copy is not None and calculate_shanten([*after, copy]) == -1:
+            return True
+    return False
+
+
 def analyze_hand(
     hand: list[str],
     *,
@@ -101,13 +130,18 @@ def analyze_hand(
     dora: list[str] | None = None,
     safe: list[str] | None = None,
     previous: list[str] | None = None,
+    context: TableContext | None = None,
 ) -> dict:
     """Rank discards from the concealed tiles in screen order.
 
     Include exposed sets, indicators and discards once each in visible.
     If previous is the stable waiting hand immediately before a call, omit
     that latest meld from visible. Its known tiles are counted automatically.
+    Optional context supplies additional visible tiles, in seat order. Its
+    melds may include the most recent call. Do not repeat them in visible.
     Actual dora faces and confirmed genbutsu are labels, not extra copies.
+    Candidate safe_seats lists only riichi opponents with matching discards
+    in their own rivers (1 next, 2 opposite, 3 previous).
     Improvement counts combine ordinary and red fives under the ordinary face.
     """
     _validate(hand, "手牌")
@@ -121,25 +155,50 @@ def analyze_hand(
     genbutsu = {KINDS[t[:2]] for t in safe or []}
     inferred = _infer_call(hand, previous, visible or [])
     blocked = []
-    context = ""
+    note = ""
     if inferred:
-        blocked, unseen, context = inferred
+        blocked, unseen, note = inferred
     elif previous is not None:
-        context = "前后手牌不符，未核对食替。"
+        note = "前后手牌不符，未核对食替。"
     elif len(hand) < 14:
-        context = "未核对食替。"
-    limits = [_FACES[k] for k in blocked]
+        note = "未核对食替。"
+
+    threats: dict[int, set[int]] = {}
+    own_river = set()
+    own_riichi = context is not None and context.riichi[0]
+    used = False
+    if context is not None and (context.visible or any(context.riichi)):
+        try:
+            unseen = _context_inventory(hand, visible or [], previous, blocked, context)
+        except ValueError:
+            note += "桌面信息冲突，已忽略额外可见牌和现物标记。"
+        else:
+            used = True
+            bonuses |= context.bonuses
+            threats = context.opponents
+            own_river = {KINDS[t[:2]] for t in context.rivers[0]}
+            note += context.bonus_note
+    meta = {"call_limits": [_FACES[k] for k in blocked], "context_used": used}
     # A chi or pon is followed by a compulsory discard, even when those
     # remaining tiles happen to form a complete shape.
     if not inferred and calculate_shanten(ids) == -1:
         return {
             "status": "complete",
             "candidates": [],
-            "call_limits": [],
-            "note": context + "已成和牌形，请按实际役种和桌面提示确认能否和牌。",
+            **meta,
+            "note": note + "已成和牌形，请按实际役种和桌面提示确认能否和牌。",
+        }
+    if own_riichi:
+        return {
+            "status": "checking",
+            "candidates": [],
+            **meta,
+            "note": note + "本人已立直，请按桌面允许的动作操作。",
         }
 
     own = Counter(t // 4 for t in ids)
+    safe_seats = {k: [seat for seat, river in threats.items() if k in river] for k in own}
+    coverage = {k: len(safe_seats[k]) if threats else int(k in genbutsu) for k in own}
     # Equal copies give the same shape. Point to the rightmost matching slot,
     # without assuming that slot is the drawn tile. Red fives stay distinct.
     slots = {name: i for i, name in enumerate(hand)}
@@ -162,8 +221,13 @@ def analyze_hand(
             if ukeire
             else f"{stage}，直接进张均已见到。"
         )
-        if kind in genbutsu:
-            reason += "已标记为现物。"
+        safety = safety_label(safe_seats[kind], len(threats))
+        if not threats and kind in genbutsu:
+            safety = "已标记为现物"
+        if safety:
+            reason += safety + "。"
+        if shanten == 0 and (own_river or inferred) and _discarded_wait(after, own_river | {kind}):
+            reason += "所听牌含本人舍牌，注意振听。"
         if bonuses[kind] or name.endswith("r"):
             reason += "会打出宝牌。"
         candidates.append(
@@ -174,38 +238,43 @@ def analyze_hand(
                 ukeire=ukeire,
                 improvements=improvements,
                 reason=reason,
+                safety=safety,
+                safe_seats=safe_seats[kind].copy(),
             )
         )
 
     if not candidates:
-        return {"status": "checking", "candidates": [], "call_limits": limits, "note": context}
+        return {"status": "checking", "candidates": [], **meta, "note": note}
     # Match the local rule policy's conservative fallback for distant hands.
-    defend = min(c["shanten"] for c in candidates) >= 2 and bool(
-        genbutsu.intersection(own) - set(blocked)
+    defend = min(c["shanten"] for c in candidates) >= 2 and any(
+        coverage[k] for k in own if k not in blocked
     )
 
     def order(c: dict) -> tuple:
         kind = ids[c["index"]] // 4
         return (
-            defend and kind not in genbutsu,
+            -coverage[kind] if defend else 0,
             c["ukeire"] == 0,
             c["shanten"],
             -c["ukeire"],
-            kind not in genbutsu,
+            -coverage[kind],
             bonuses[kind] + c["tile"].endswith("r"),
             _retention(kind, own),
             kind,
         )
 
-    note = context + "进张以未见张数为上限，未判断役种或振听。"
+    note += "进张为未见上限，未核实役种和全部振听条件。"
     if len(hand) < 14:
-        note += f"按 {(14 - len(hand)) // 3} 组固定面子计算，仅扣除已录入的牌。"
+        note += f"按 {(14 - len(hand)) // 3} 组固定面子计算。"
+    if threats:
+        note += f"{len(threats)} 家立直，仅核对各自牌河。"
     if defend:
         note += "距离听牌较远，优先打现物。"
-    note += "现物仅针对对应立直家。" if genbutsu else "未评估放铳风险。"
+    if not threats:
+        note += "现物仅针对对应立直家。" if genbutsu else "未评估放铳风险。"
     return {
         "status": "ready",
         "candidates": sorted(candidates, key=order)[:3],
-        "call_limits": limits,
+        **meta,
         "note": note,
     }
