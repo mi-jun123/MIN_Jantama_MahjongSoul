@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#101e21">
+  <title>实战记录 · MIN 立直麻将</title>
+  <link rel="icon" href="crane.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="field.css">
+  <script type="module" src="field.js"></script>
+</head>
+<body>
+  <header>
+    <div class="brand"><img src="crane.svg" alt=""><b>MIN</b><span>立直麻将</span></div>
+    <a href="/">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M9 4l-6 6 6 6M3 10h14"/></svg>
+      返回牌桌
+    </a>
+  </header>
+  <main>
+    <section class="ledger" aria-labelledby="heading">
+      <div class="intro">
+        <h1 id="heading">实战记录</h1>
+        <span>雀魂 · 四人段位场</span>
+      </div>
+      <p>独立打完一场后再记录。本页不提供实时建议，也不会计入本地对练成绩。</p>
+      <noscript>需要启用 JavaScript 才能在本机保存与导出记录。</noscript>
+      <form id="field-form" autocomplete="off">
+        <label class="date">对局日期
+          <input type="date" id="date" name="date" required>
+        </label>
+        <label class="rank">段位
+          <select id="rank" name="rank" required>
+            <option>初心</option><option>雀士</option><option selected>雀杰</option>
+            <option>雀豪</option><option>雀圣</option>
+          </select>
+        </label>
+        <label class="stars">星级
+          <select id="stars" name="stars" required>
+            <option value="" selected disabled>请选择</option>
+            <option value="1">一星</option><option value="2">二星</option><option value="3">三星</option>
+          </select>
+        </label>
+        <label class="room">房间
+          <select id="room" name="room" required>
+            <option value="" selected disabled>请选择</option>
+            <option>铜之间</option><option>银之间</option><option>金之间</option>
+            <option>玉之间</option><option>王座之间</option>
+          </select>
+        </label>
+        <label class="length">场长
+          <select id="length" name="length" required>
+            <option>东风</option><option selected>半庄</option>
+          </select>
+        </label>
+        <label class="place">最终顺位
+          <select id="place" name="place" required>
+            <option value="" selected disabled>请选择</option>
+            <option value="1">一位</option><option value="2">二位</option>
+            <option value="3">三位</option><option value="4">四位</option>
+          </select>
+        </label>
+        <label class="score">终局点数
+          <input id="score" name="score" type="number" step="1" placeholder="填写结算点数" required>
+        </label>
+        <label class="pt">实际 PT 变化
+          <input id="pt" name="pt" type="number" step="1" placeholder="未知留空，持平填 0">
+        </label>
+        <button type="submit" id="save">保存记录</button>
+      </form>
+    </section>
+    <div id="feedback" role="status" aria-live="polite"></div>
+
+    <section aria-labelledby="summary-title">
+      <div class="section-title">
+        <h2 id="summary-title">分组统计</h2>
+        <p>按段位、星级、房间和场长分别统计</p>
+      </div>
+      <table id="groups" aria-labelledby="summary-title" aria-describedby="valid-note">
+        <thead><tr><th>分组</th><th>场次</th><th>四位率</th><th>场均实际 PT</th><th>有效 PT 场次</th></tr></thead>
+        <tbody></tbody>
+      </table>
+      <p class="empty" id="no-groups">保存第一场记录后，这里会显示同组对局的表现。</p>
+      <p class="note" id="valid-note">PT 未知的场次仍计入四位率，计算场均 PT 时只计入已填数值的场次。</p>
+    </section>
+
+    <section aria-labelledby="history-title">
+      <div class="section-title">
+        <h2 id="history-title">历史记录</h2>
+        <span id="count"></span>
+        <button type="button" id="export" disabled>
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 2v10m-4-4 4 4 4-4M3 13v4h14v-4"/></svg>
+          导出 CSV
+        </button>
+      </div>
+      <table id="history" aria-labelledby="history-title">
+        <thead><tr><th>日期</th><th>分组</th><th>顺位</th><th>终局点数</th><th>实际 PT</th><th>操作</th></tr></thead>
+        <tbody></tbody>
+      </table>
+      <p class="empty" id="no-history">暂无独立实战记录</p>
+    </section>
+    <footer>记录仅存于当前浏览器和本地地址。清除网站数据会删除记录，请定期导出备份。</footer>
+  </main>
+
+  <dialog id="delete-dialog" aria-labelledby="delete-title" aria-describedby="delete-detail">
+    <h2 id="delete-title">删除这场记录？</h2>
+    <p id="delete-detail"></p>
+    <p>删除后无法恢复，分组统计会同步更新。</p>
+    <div>
+      <button type="button" id="cancel-delete" autofocus>取消</button>
+      <button type="button" id="confirm-delete">确认删除</button>
+    </div>
+  </dialog>
+</body>
+</html>

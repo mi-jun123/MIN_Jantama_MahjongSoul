@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#101e21">
+  <title>MIN 立直麻将 · 实战侧栏</title>
+  <link rel="icon" href="crane.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="live.css">
+  <script type="module" src="live.js"></script>
+</head>
+<body>
+  <main id="live-panel">
+    <header>
+      <img src="crane.svg" alt="">
+      <h1>实战侧栏</h1>
+      <span id="source-label">未共享</span>
+      <button id="pin" type="button" title="让侧栏始终显示在桌面前方">
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d="m15 3 6 6m-5-5-7 5-4 .5 9.5 9.5.5-4 5-7M10 14l-7 7"/>
+        </svg>
+        <span>置顶</span>
+      </button>
+    </header>
+    <p id="pin-hint" role="status" hidden></p>
+    <noscript>请启用 JavaScript 后打开实战侧栏。</noscript>
+
+    <section class="felt" aria-label="出牌建议">
+      <div id="recommendation" role="status" aria-atomic="true">
+        <div id="answer" hidden>
+          <div id="best-tile"></div>
+          <div>
+            <h2 id="best"></h2>
+            <div id="stats"></div>
+          </div>
+        </div>
+        <h2 id="headline">等待共享牌桌</h2>
+        <p id="message">先打开网页版雀魂，再共享它的标签页。支持默认牌面和猫咪牌面。</p>
+        <p id="reason" hidden></p>
+      </div>
+      <div class="actions">
+        <button id="share" type="button" class="gold">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <rect x="2" y="3" width="20" height="15" rx="2"/>
+            <path d="M12 14V7m-3 3 3-3 3 3M8 21h8"/>
+          </svg>
+          共享雀魂标签页
+        </button>
+        <button id="resume" type="button" class="gold" hidden>恢复直播</button>
+        <button id="stop" type="button" hidden>
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <rect x="5" y="5" width="14" height="14" rx="2"/>
+          </svg>
+          停止共享
+        </button>
+        <button id="upload" type="button">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <rect x="2.5" y="3.5" width="19" height="17" rx="2"/>
+            <circle cx="8" cy="9" r="1.6"/>
+            <path d="m3 18 5-5 4 4 5-6 4 4"/>
+          </svg>
+          导入截图
+        </button>
+        <input type="file" id="image-file" accept="image/*" hidden>
+      </div>
+    </section>
+
+    <section class="hand-section" aria-labelledby="hand-title">
+      <div class="row">
+        <h2 id="hand-title">手牌</h2>
+        <span id="hand-count"></span>
+        <button id="edit" type="button" class="plain">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="m3 21 1-5 13-13 4 4-13 13-5 1Zm11-15 4 4M13 21h8"/>
+          </svg>
+          <span>手动录入</span>
+        </button>
+        <div id="edit-actions" hidden>
+          <button id="remove-tile" type="button" class="plain">撤回</button>
+          <button id="clear-hand" type="button" class="plain">清空</button>
+        </div>
+      </div>
+      <div id="hand" aria-label="手牌顺序"></div>
+      <p id="empty-hand">识别后会按画面顺序显示手牌，可点牌校正。</p>
+      <form id="editor" hidden>
+        <label for="hand-input">紧凑牌谱</label>
+        <input id="hand-input" type="text" maxlength="70" autocomplete="off" autocapitalize="off"
+          spellcheck="false" placeholder="例如 123456m123p234s77z" aria-describedby="notation edit-error">
+        <p id="notation">m 万 · p 筒 · s 索 · z 字牌 · 0 赤五<br>1–7z 依次为东南西北白发中</p>
+        <p id="edit-error" role="alert" hidden></p>
+        <p id="edit-hint"></p>
+        <div id="palette" aria-label="选择牌面"></div>
+        <div class="actions">
+          <button id="cancel-edit" type="button">取消</button>
+          <button id="apply-hand" class="gold" type="submit">确认分析</button>
+        </div>
+      </form>
+    </section>
+
+    <section id="choices" aria-label="进张与备选" hidden>
+      <details id="improvements">
+        <summary></summary>
+        <div class="tiles"></div>
+      </details>
+      <div id="alternatives"></div>
+    </section>
+    <p id="note" hidden></p>
+
+    <section class="preview-section" aria-labelledby="preview-title">
+      <div class="row">
+        <h2 id="preview-title">手牌区域预览</h2>
+        <span id="duration"></span>
+      </div>
+      <div class="crop">
+        <canvas id="preview" width="720" height="108" aria-label="共享画面或截图中的手牌区域"></canvas>
+        <p id="no-preview">尚无共享画面或截图</p>
+      </div>
+      <details id="band-settings">
+        <summary>调整识别范围</summary>
+        <p>让预览完整包含手牌，尽量避开牌河。已裁成窄条的截图会直接识别整张。</p>
+        <label>上边界 <input id="band-top" type="range" min="0" max="95" value="72"><output for="band-top">72%</output></label>
+        <label>下边界 <input id="band-bottom" type="range" min="5" max="100" value="100"><output for="band-bottom">100%</output></label>
+        <button type="button" id="reset-band" class="plain">恢复默认范围</button>
+      </details>
+    </section>
+    <footer>
+      <p>仅按自己的手牌计算牌效，未考虑立直、宝牌指示牌或牌河。</p>
+      <p>仅在本机分析，不自动出牌。请在允许辅助的练习中使用。</p>
+      <nav><a href="/">本地对练</a><a href="/field.html">实战记录</a></nav>
+    </footer>
+  </main>
+  <section id="detached" hidden>
+    <img src="crane.svg" alt="">
+    <h2>实战侧栏已置顶</h2>
+    <p>保持此页打开，关闭浮窗便可返回。</p>
+    <button type="button" class="gold" id="restore">移回网页</button>
+  </section>
+</body>
+</html>

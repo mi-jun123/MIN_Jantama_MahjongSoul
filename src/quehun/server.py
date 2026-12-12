@@ -15,6 +15,7 @@ from starlette.responses import JSONResponse
 
 from .coach import Coach
 from .game import Game
+from .live import router as live_router
 from .ranking import GOLD_SOUTH
 
 
@@ -117,6 +118,7 @@ def create_app() -> FastAPI:
     mimetypes.add_type("text/css", ".css")
     mimetypes.add_type("image/svg+xml", ".svg")
     app = FastAPI(title="MIN Jantama", docs_url=None, redoc_url=None, openapi_url=None)
+    app.include_router(live_router)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "[::1]"])
     store: OrderedDict[str, Session] = OrderedDict()
     lock = Lock()

@@ -1,0 +1,5 @@
+# Local CPU hand recognition for the separately shared browser tab.
+mahjong-detector==0.0.6
+Pillow==12.2.0
+numpy==2.4.6
+onnxruntime==1.32.0
