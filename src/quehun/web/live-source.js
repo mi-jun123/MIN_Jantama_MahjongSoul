@@ -193,14 +193,14 @@ export function createSource({canvas, onState, onTable = () => {}}) {
     historyUntil = 0;
   }
   let lastKey = '', display = initial;
-  const publish = update => {
+  const publish = (update, evidence = null) => {
     const state = {...initial, source, sharing: !!stream, ...update};
     // Avoid replacing focusable tiles or repeating screen reader announcements.
-    const key = JSON.stringify({...state, ms: null});
+    const key = JSON.stringify([{...state, ms: null}, evidence]);
     if (key !== lastKey) {
       lastKey = key;
       display = state;
-      onState(state);
+      onState(state, evidence);
     }
   };
   const table = createTable({publish, onTable});

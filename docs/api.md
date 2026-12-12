@@ -12,10 +12,32 @@
 | POST `/api/live/hand` | JSON，必填 `hand` 为 1 至 14 张立牌，保留画面顺序。可选 `previous` 和 `context` 用于推断刚发生的吃碰及结合桌况排序 |
 | POST `/api/live/plan` | 等牌时预判。JSON 包含 `hand` 和可选的 `context`，返回 `status`、`options`、`ms` |
 | POST `/api/live/call` | 给定来牌判断吃、碰或过。返回 `advice` 与 `ms`。不可鸣牌时 `advice` 可为 null |
+| GET `/api/live/mortal` | 预热已安装的模型，返回 `available` 与 `note`，不接收画面 |
+| POST `/api/live/mortal` | 对本次已核对的动作执行 Mortal 推理，返回 `engine`、`note`、`ms` 与可选的替换建议 |
 | GET `/field.html` | 独立实战记录，仅在浏览器存储。没有服务端写入接口 |
 | GET `/api/health` | 启动器复用端口前核对服务名 `min-jantama` |
 
-五个分析接口均无状态，不创建游戏实例。`ms` 只统计服务处理时间。共享画面时由浏览器确认前后手牌、合并桌况和丢弃旧响应。两个图像接口每次最多 2,000,000 字节。媒体类型不符返回 415，图像过大返回 413，图像无效返回 422，图像识别依赖缺失或模型校验失败返回 503。手动录入可以独立使用。
+各分析接口均无状态，不创建游戏实例。`ms` 只统计服务处理时间。共享画面时由浏览器确认前后手牌、合并桌况和丢弃旧响应。两个图像接口每次最多 2,000,000 字节。媒体类型不符返回 415，图像过大返回 413，图像无效返回 422，图像识别依赖缺失或模型校验失败返回 503。手动录入可以独立使用。
+
+### 本机模型
+
+调用方先保留原始的规则建议，再向 `/mortal` 发送同一手牌、桌况和当前动作。不能传牌山、对手暗牌、任意事件流或自选模型路径。
+
+```json
+{
+  "kind": "discard",
+  "hand": ["1m","2m","3m","4p","5pr","6p","7m","8m","9m","3s","4s","E","E","N"],
+  "drawn": "N", "available": ["riichi"],
+  "context": {
+    "scores": [25000,25000,25000,25000], "remaining": 54, "kyoku": 2,
+    "round_wind": "S", "seat_wind": "E", "indicators": ["8p"]
+  }
+}
+```
+
+- `kind=discard` 继承手牌接口。只有确认本次摸牌时才传 `drawn`，与刚吃碰前的 `previous` 互斥。`available` 可包含 `riichi`、`win`，默认空。模型返回 `decision=discard|riichi`、`candidates` 与匹配首选的 `riichi_advice`。没有立直按钮时，附带的立直提示仍是有条件的规则判断。
+- `kind=call` 继承来牌接口，必须传非空的 `available`。自动来源应传 `in_river=true`，只在确认按钮和来牌后请求。模型返回 `decision=chi|pon|pass` 与 `advice`。
+- `engine=mortal` 表示返回了模型计算的替换建议。`engine=rules` 时保留原始结果，`note` 解释原因。无权重、推理异常、仅有一种选择、本人已立直、和牌优先、本人副露不完整等均可触发回退。请求结构或可见牌冲突返回 422。网络异常和超时由客户端处理。
 
 ### 来牌前后的判断
 
@@ -36,7 +58,7 @@
 
 此例建议 `pon`，消耗 `["C","C"]`，再打 `9m`。结果动作还包括 `chi`、`pass`、`check`。未填 `available` 时枚举吃和碰，提供时只考虑列出的动作。包含 `win` 时优先核对和牌。未填 `in_river` 时视为尚未计入牌河，若填写为 true 但末张不符则返回 422。
 
-`/table` 返回的 `river_slots` 对应四家已读牌的原始格位 0–17，仅供浏览器核对相邻画面。舍牌标记 `offer` 与仅有亮框的 `glow` 互斥，格式为 `{"seat":3,"tile":"2p"}`。三者都在 `context` 外。客户端仍需检查当前按钮与牌河末张。
+`/table` 返回的 `river_slots` 对应四家已读牌的原始格位 0–17，供浏览器核对相邻画面并传入 `/mortal` 的 `context.river_slots`。每一行与对应的牌河等长、严格递增，保留中间漏识的空位。舍牌标记 `offer` 与仅有亮框的 `glow` 互斥，格式为 `{"seat":3,"tile":"2p"}`。三者都在 `/table` 返回的 `context` 外。客户端仍需检查当前按钮与牌河末张。
 
 ### 吃牌后请求示例
 
@@ -54,6 +76,7 @@
 ```
 
 - 牌名使用 MJAI 编码。0 至 3 号位分别为本人、下家、对家、上家。`rivers` 和 `riichi` 如提供都须有四项。立直状态使用布尔值。桌况字段均可省略，未知信息不填。
+- `scores` 为四家整百点数，顺序与牌河一致，`kyoku` 为 1 到 4，`remaining` 为 0 到 70。模型只处理余牌至多 69 张的决策窗口。完整副露按画面从左到右排列，最新在左。
 - `seat_wind` 与 `round_wind` 分别为自风和场风，取值为 `E`、`S`、`W`、`N`。风位不计入可见牌张数。
 - `indicators` 填 0 至 5 张指示牌。系统计算实际宝牌。河牌排除被鸣走的牌。`melds` 只填本人完整固定面子，含吃进、碰进的牌与杠的第 4 张。自动识别暂只支持完整吃碰。最多 16 张。
 - `previous` 为鸣牌前稳定的等待手牌。此例少了四筒和五筒，`call_limits` 返回 `["3p","6p"]`。副露已包含这次吃牌，进张核算只扣一次。前后手牌无法对应时跳过食替推断。
@@ -63,7 +86,7 @@
 
 `/frame` 与 `/hand` 都返回 `hand`、`status`、`message`、`note`、`candidates`、`call_limits`、`context_used` 和 `ms`。`context_used` 表示本次分析已采用额外信息。冲突时撤回对应桌况和现物结论，仍保留可确定的本巡食替限制。
 
-门清首选舍牌能听牌时，可能另有 `riichi_advice`，包含 `action`（`riichi`、`hold` 或 `check`）、`discard` 和 `reason`。该提示没有核验点棒数、剩余牌山或游戏的完整合法动作。
+门清首选舍牌能听牌时，可能另有 `riichi_advice`，包含 `action`（`riichi`、`hold` 或 `check`）、`discard` 和 `reason`。已知点数或余牌不足时建议暂缓。副露听牌候选可能带 `ron_priority`，2 为确认至少一种有役普通荣和且未见舍牌振听，1 为无法确认，0 为已见尽、舍牌振听或未见普通荣和役种。所有动作仍需以游戏实际提示为准。
 
 | status | 界面行为 |
 | --- | --- |

@@ -388,6 +388,8 @@ def test_one_waiting_frame_is_not_a_trusted_call_baseline(sidebar, base_url):
 
 def test_manual_public_tiles_and_own_riichi(sidebar):
     page = sidebar
+    # Assert the deterministic rule baseline regardless of installed weights.
+    page.locator("#model-auto").uncheck()
     page.set_viewport_size({"width": 320, "height": 720})
     page.locator("#edit").click()
     page.locator("#hand-input").fill("13479m1349p089s51z")
@@ -429,6 +431,7 @@ def test_manual_public_tiles_and_own_riichi(sidebar):
 
 def test_table_crop_is_opt_in_masked_and_falls_back_on_failure(sidebar, base_url):
     page = sidebar
+    page.locator("#model-auto").uncheck()
     data = page.request.post(base_url + "api/live/hand", data={"hand": DEFENSE_HAND}).json()
     page.evaluate("([hand,t]) => {capture.ready = hand; capture.context = t}", [data, TABLE])
     page.locator("#share").click()

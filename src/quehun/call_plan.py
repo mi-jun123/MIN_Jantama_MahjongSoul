@@ -17,7 +17,7 @@ def plan_calls(hand: list[str], context: TableContext | None = None) -> dict:
     table = context or TableContext()
     if table.riichi[0]:
         return {"status": "locked", "options": []}
-    if len(hand) == 1:
+    if len(hand) == 1 or table.remaining == 0:
         return {"status": "unavailable", "options": []}
     try:
         visible = table.visible

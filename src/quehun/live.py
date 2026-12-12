@@ -1,16 +1,17 @@
 """Local, stateless recommendation API for a user-selected tab or manual correction."""
 
 from time import perf_counter
-from typing import Literal
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.concurrency import run_in_threadpool
 
+from . import live_mortal
 from .call_plan import plan_calls
-from .calls import advise_call
+from .calls import advise_call, analyze_discard
 from .context import TableContext
-from .hand import analyze_hand, validate_observation, validate_waiting_hand
+from .hand import validate_observation, validate_waiting_hand
 from .reach import advise_riichi
 from .vision import MAX_BYTES, Reading, VisionUnavailable, recognize
 
@@ -39,6 +40,30 @@ class Call(Plan):
     )
 
 
+class ModelDiscard(Hand):
+    kind: Literal["discard"]
+    drawn: str | None = None
+    available: list[Literal["riichi", "win"]] = Field(default_factory=list, max_length=2)
+
+
+class ModelCall(Call):
+    kind: Literal["call"]
+    available: list[Literal["chi", "pon", "win"]] = Field(min_length=1, max_length=3)
+
+
+@router.get("/mortal")
+def model_status():
+    return live_mortal.available()
+
+
+@router.post("/mortal")
+def model_decision(entry: Annotated[ModelDiscard | ModelCall, Field(discriminator="kind")]):
+    try:
+        return live_mortal.decide(entry)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
 def evaluate(
     reading: Reading,
     started: float,
@@ -63,7 +88,7 @@ def evaluate(
                 validate_waiting_hand(hand)
                 reply["message"] = f"已识别 {len(hand)} 张，等待摸牌或鸣牌。"
             else:
-                reply.update(analyze_hand(hand, previous=previous, context=context))
+                reply.update(analyze_discard(hand, previous, context))
                 reply["message"] = {
                     "complete": "手牌已成和牌形，请核对桌面提示。",
                     "checking": "本人已立直，暂停切牌建议。"

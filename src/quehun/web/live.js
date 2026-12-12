@@ -1,5 +1,6 @@
 import { setupTiles, tile, tileName } from './tiles.js';
 import { createSource } from './live-source.js';
+import { createLiveEngine } from './live-engine.js';
 import { createCallEditor, describeCall } from './live-calls.js';
 import { createPlanner, describePlan, callFaces, showPlanFaces } from './live-plan.js';
 
@@ -21,6 +22,7 @@ let pipWindow;
 const seats = ['本人', '下家', '对家', '上家'];
 let table = {enabled: false, manual: false, used: false, context: null, note: ''};
 let tableHand = '';
+let modelReady = null, lastObservation = null;
 
 setupTiles();
 // The tile symbols must travel with the sidebar into the floating document.
@@ -175,7 +177,9 @@ function render(state) {
   const conditional = state.prompts?.includes('riichi') ? '' : '（以游戏按钮为准）';
   const detail = reach && (reach.action === 'riichi' ? '先核对振听和对手立直。'
     : reach.reason.replace('仅在游戏允许立直时参考。', ''));
-  showText('riichi-hint', reach && recommendation[reach.action] + conditional + ' · ' + detail);
+  showText('riichi-hint', reach && (state.declaring
+    ? '若已点立直，请按上方建议选择宣言牌。'
+    : recommendation[reach.action] + conditional + ' · ' + detail));
   showText('note', !editing && (status !== 'complete' || state.context_used || note?.includes('食替')) && note);
   renderChoices(best ? candidates : []);
   if (!editing) showHand(hand, best ? best.index : -1);
@@ -224,10 +228,66 @@ function renderGuidance() {
   showText('headline', title);
   showText('message', hint);
   showPlanFaces(get('plan-faces'), hint?.length <= 34 && title?.length <= 12 ? faces : null);
+  renderModel(plan);
 }
 
-const source = createSource({canvas: get('preview'), onState: render, onTable: renderTable});
+const engine = createLiveEngine({render});
+function renderModel(plan) {
+  const section = get('model-section');
+  if (section.hidden !== editing) section.hidden = editing;
+  if (editing) return;
+  const {inference, call_advice: call, status, prompts} = current;
+  let key = 'idle', label = '就绪', note = '本机推理 · 开启桌面分析可补充局况';
+  if (!engine.enabled) {
+    key = 'off'; label = '仅规则'; note = '已关闭模型，使用本机规则建议。';
+  } else if (callEditor.result) {
+    key = 'rules'; label = '规则核对'; note = '手动校正来牌使用规则判断。';
+  } else if (inference?.engine === 'mortal') {
+    key = 'mortal';
+    const actions = {chi: '模型吃牌', pon: '模型碰牌', pass: '模型过牌'};
+    label = actions[call?.action] || (current.riichi_advice?.action === 'riichi' &&
+      (current.declaring || prompts?.includes('riichi')) ? '模型立直' : '模型舍牌');
+    note = inference.note;
+  } else if (inference || status === 'ready' || call) {
+    key = 'rules'; label = '规则建议'; note = inference?.note || '当前局面未进入模型。';
+  } else if (modelReady === false) {
+    key = 'rules'; label = '规则建议'; note = '模型暂不可用，使用本机规则。';
+  } else if (modelReady === null) {
+    label = '加载中'; note = '本机推理，未就绪时使用规则。';
+  } else if (plan && plan.status !== 'locked') {
+    label = '规则预判'; note = '确认来牌和按钮后再核对吃碰。';
+  } else if (table.enabled) {
+    note = '本机推理 · 仅使用已识别的牌桌信息';
+  }
+  if (section.dataset.engine !== key) section.dataset.engine = key;
+  showText('model-state', label);
+  showText('model-note', note);
+  showText('model-ms', key === 'mortal' && Math.round(inference.ms) + ' ms');
+}
+
+async function warmup() {
+  try {
+    const response = await fetch('/api/live/mortal', {cache: 'no-store', credentials: 'omit'});
+    modelReady = response.ok && (await response.json()).available === true;
+  } catch {
+    modelReady = false;
+  }
+  renderGuidance();
+}
+
+function observe(state, evidence) {
+  lastObservation = {state, evidence};
+  if (!editing) engine.accept(state, evidence);
+}
+
+const source = createSource({canvas: get('preview'), onState: observe, onTable: renderTable});
 render(current);
+warmup();
+get('model-auto').addEventListener('change', event => {
+  engine.enable(event.target.checked);
+  if (engine.enabled && modelReady === false) warmup();
+  renderGuidance();
+});
 get('share').addEventListener('click', () => source.start());
 get('stop').addEventListener('click', () => {
   editing = false;
@@ -316,7 +376,9 @@ function renderTable(data) {
   table = data;
   callEditor.update(current, data, editing);
   renderGuidance();
-  const {enabled, manual, used, context, note, tableMs} = data;
+  const {enabled, manual, context, note, tableMs} = data;
+  const used = Boolean(data.used && (current.context_used && current.status !== 'checking' ||
+    current.call_advice || context?.riichi?.[0]));
   const times = [];
   if (Number.isFinite(current.ms)) times.push(`手牌 ${Math.round(current.ms)} ms`);
   if (enabled && Number.isFinite(tableMs)) times.push(`桌面 ${Math.round(tableMs)} ms`);
@@ -339,9 +401,13 @@ function renderTable(data) {
   if (note && !context) label = '仅手牌';
   if (manual) label = used ? '手动已计入' : '手动校正';
   showText('table-state', label);
-  const winds = [context?.round_wind && tileName(context.round_wind) + '场',
-    context?.seat_wind && '自风' + tileName(context.seat_wind)].filter(Boolean);
-  const reminder = winds.length && note === '只计入认出的河牌，立直请核对。' ? '请核对牌河与立直。' : note;
+  const round = context?.round_wind && tileName(context.round_wind);
+  const winds = [context?.kyoku ? (round || '') + context.kyoku + '局' : round && round + '场',
+    context?.seat_wind && '自风' + tileName(context.seat_wind),
+    context?.remaining != null && '余' + context.remaining,
+    context?.scores && '本人' + context.scores[0]].filter(Boolean);
+  const reminder = winds.length && note === '只计入认出的河牌，立直请核对。'
+    ? (winds.length > 2 ? '' : '请核对牌河与立直。') : note;
   showText('table-hint', [...winds, reminder].filter(Boolean).join(' · '));
   if (get('table-privacy').hidden !== manual) get('table-privacy').hidden = manual;
   if (get('table-facts').hidden !== !context) get('table-facts').hidden = !context;
@@ -413,6 +479,9 @@ get('edit-table').addEventListener('click', () => {
   get('meld-input').value = encode(data.melds || []);
   get('round-wind').value = data.round_wind || '';
   get('seat-wind').value = data.seat_wind || '';
+  get('kyoku').value = data.kyoku ?? '';
+  get('remaining').value = data.remaining ?? '';
+  get('scores').value = data.scores?.join(' ') || '';
   seats.forEach((_, i) => {
     get(`river-${i}`).value = encode(data.rivers?.[i] || []);
     get(`riichi-${i}`).checked = Boolean(data.riichi?.[i]);
@@ -433,14 +502,26 @@ get('table-editor').addEventListener('submit', event => {
     const rivers = seats.map((_, i) => decode(get(`river-${i}`).value));
     const riichi = seats.map((_, i) => get(`riichi-${i}`).checked);
     const winds = correctedWinds();
+    const board = {};
+    for (const field of ['kyoku', 'remaining']) {
+      if (get(field).value) board[field] = get(field).valueAsNumber;
+    }
+    const points = get('scores').value.trim();
+    if (points) {
+      const scores = points.split(/[\s，,]+/);
+      if (scores.length !== 4 || scores.some(s => !/^-?\d+$/.test(s) || +s % 100 || Math.abs(+s) > 1e6)) {
+        throw Error('请填入四个整百点数，用空格分隔，未知时留空。');
+      }
+      board.scores = scores.map(Number);
+    }
     if (indicators.length > 5) throw Error('宝牌指示牌最多 5 张。');
     if (melds.length > 16) throw Error('本人副露最多 16 张。');
     if (rivers.some(row => row.length > 136)) throw Error('河牌过多，请检查牌谱。');
     if (!indicators.length && !melds.length && !rivers.some(row => row.length) &&
-        !riichi.some(Boolean) && !Object.keys(winds).length) {
+        !riichi.some(Boolean) && !Object.keys(winds).length && !Object.keys(board).length) {
       throw Error('请至少填写一项桌况。');
     }
-    if (!source.applyTable({indicators, melds, rivers, riichi, ...winds}, tableHand)) {
+    if (!source.applyTable({indicators, melds, rivers, riichi, ...winds, ...board}, tableHand)) {
       throw Error('手牌已变化，请重新打开校正。');
     }
     hideTableEditor();
@@ -480,6 +561,7 @@ function beginEdit(index = -1) {
   draft = [...current.hand];
   selected = index;
   editing = true;
+  engine.cancel();
   if (current.sharing && current.source === 'live') source.pause();
   render(current);
   updateDraft();
@@ -505,6 +587,7 @@ get('cancel-edit').addEventListener('click', () => {
   editing = false;
   selected = -1;
   if (current.sharing && current.source === 'live') source.resume();
+  else if (lastObservation) engine.accept(lastObservation.state, lastObservation.evidence);
   render(current);
   revealResult();
 });

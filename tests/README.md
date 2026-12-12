@@ -26,6 +26,8 @@ $python = ".\.venv\Scripts\python.exe"
 | 规则和事件 | [test_game.py](test_game.py) · [test_visible_events.py](test_visible_events.py) | 信息泄露、漏摸、重复摸、跨局残留、立直与鸣牌、杠后补牌、流局、供托 |
 | 本地建议 | [test_coach.py](test_coach.py) · [test_mortal.py](test_mortal.py) · [test_mortal_inference.py](test_mortal_inference.py) | 赤五、被鸣走的牌、立直后通过的牌、非法动作、权重损坏、缺模型、双重降级 |
 | 实战侧栏 | [test_hand.py](test_hand.py) · [test_vision.py](test_vision.py) · [test_live.py](test_live.py) | 重复实体牌、特殊牌形、起手张数、抬牌、缺口、低置信度、无效文件、跨站请求 |
+| 侧栏 Mortal | [特征和掩码](test_mortal_snapshot.py) · [服务](test_live_mortal.py) · [控制器](test_live_engine.py) · [浏览器](test_live_mortal_browser.py) | 真权重与规则切换、立直二次选择、赤五、过牌、旧结果晚到、超时、缺模型、关停与重启 |
+| 局况与役种 | [计分台](test_scoreboard.py) · [普通荣和](test_open_yaku.py) · [侧栏启动](test_live_start.py) | 模糊分数留空、局号和余牌、鸣牌后无役、风位歧义、直接打开文件 |
 | 吃碰与立直 | [test_call_plan.py](test_call_plan.py) · [test_calls.py](test_calls.py) · [test_call_winds.py](test_call_winds.py) · [test_reach.py](test_reach.py) | 预判、动作约束、赤五、振听、食替、连风、客风、追立、无役和本人副露缺失 |
 | 桌面识别 | [test_table_vision.py](test_table_vision.py) · [test_prompts.py](test_prompts.py) · [test_winds.py](test_winds.py) | 遮罩、按钮、弱高亮、风位、方向与河牌末张不一致 |
 | 实时动作 | [test_live_actions.py](test_live_actions.py) · [test_live_plan.py](test_live_plan.py) · [test_live_river.py](test_live_river.py) · [test_live_call_entry.py](test_live_call_entry.py) | 双帧确认、旧缺口恢复、多个新增格、提示撤回、和牌优先、校正与来牌去重 |
@@ -41,6 +43,8 @@ $python = ".\.venv\Scripts\python.exe"
 - `& $python scripts/check_calls.py --seeds 150 --first-seed 0 --steps 145` 核对吃碰后的食替与所有候选舍牌。
 - `& $python scripts/check_reactions.py --seeds 250 --first-seed 0 --steps 145` 在引擎副本执行建议的吃碰组合和后续舍牌。改用 `--seeds 4 --steps 2000` 检查南场。可加 `--output reports/reactions.json` 写出摘要。
 - `& $python scripts/bench_model.py --help` 查看真实推理及编码压力测试参数。动作输出和模型前向时延分别验收。
+- `& $python scripts/check_live_mortal.py --first-seed 1 --games 10` 以原生模型推进本地整场，把各决策当时可见的画面信息投影给侧栏，核对动作合法性、动作码分歧和模型耗时。此项不含图像识别或实战胜率评估。
+- `& $python scripts/bench_scoreboard.py reports/vision-research --widths 1440 720 512` 复测本地已有公开样图。脚本不下载图片，缺图时不能复现相同样本数。
 - 运行策略对照时固定种子组、试验版本、PT 配置及对手，命令见[实测方案](../docs/field-test.md)。模型意外降级会终止评测。
 - 对真实共享行为的最终检验使用允许辅助的测试牌桌。逐项检查初始 13 张、摸入第 14 张、悬停、手切与摸切、鸣牌后的较短手牌、窗口缩放、停止共享、重开和网络超时。不要把浏览器模拟流当作实际游戏连接证明。
 

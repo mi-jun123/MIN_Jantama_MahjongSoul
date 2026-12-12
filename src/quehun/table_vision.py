@@ -20,6 +20,7 @@ def inspect_table(data: bytes) -> dict:
         from .prompts import read_offer_evidence
         from .riichi_marks import read_riichi_marks
         from .rivers import read_river_slots
+        from .scoreboard import read_scoreboard
         from .winds import read_winds
     except ImportError as exc:
         raise VisionUnavailable("未安装桌面识别依赖，请运行 setup.cmd 或手动校正。") from exc
@@ -44,6 +45,7 @@ def inspect_table(data: bytes) -> dict:
         rivers=rivers,
         riichi=[a or b for a, b in zip(marks, horizontal, strict=True)],
         **read_winds(image),
+        **read_scoreboard(image),
     )
     note = "只计入认出的河牌，立直请核对。"
     try:
@@ -53,7 +55,7 @@ def inspect_table(data: bytes) -> dict:
         context.riichi = marks
         slots = None
         note = "可见牌数量冲突，已忽略牌河。"
-    usable = bool(context.visible or any(context.riichi) or context.round_wind or context.seat_wind)
+    usable = context.observed
     response = {
         "context": context.model_dump(exclude_none=True) if usable else None,
         "note": note if usable else "未确认桌况，当前只用手牌。",

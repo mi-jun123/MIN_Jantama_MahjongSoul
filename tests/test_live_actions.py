@@ -55,7 +55,9 @@ def hand_result(page, base_url, hand):
     return reply.json()
 
 
-def start_scene(page, base_url, hand, prompts, *, highlighted=True, delay=False, auto=True):
+def start_scene(page, base_url, hand, prompts, *, highlighted=True, delay=False, auto=True, model=False):
+    # The rule baseline prefers chi/pon here. A model may independently pass.
+    page.locator("#model-auto").set_checked(model)
     page.evaluate(SCENE, [hand_result(page, base_url, hand), prompts, highlighted, delay])
     if auto:
         page.locator("#table-auto").check()

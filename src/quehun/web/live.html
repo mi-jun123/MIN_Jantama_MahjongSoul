@@ -171,7 +171,7 @@
         <button type="button" class="plain" id="edit-table" aria-controls="table-editor"
           aria-expanded="false">手动补录</button>
       </div>
-      <p id="table-privacy">开启后核对本人副露，另取左上宝牌区和中央牌河区，仅发往本机。</p>
+      <p id="table-privacy">开启后核对本人副露，另取左上宝牌区和中央牌河、计分区，仅发往本机。</p>
       <div id="table-facts" hidden>
         <span id="indicators"></span>
         <span id="river-count"></span>
@@ -204,7 +204,12 @@
           <label>本人副露<input id="meld-input" type="text" placeholder="含刚吃碰的牌" maxlength="64"></label>
           <label>场风<select id="round-wind" aria-label="场风"></select></label>
           <label>自风<select id="seat-wind" aria-label="自风"></select></label>
+          <label>局号<input id="kyoku" type="number" placeholder="1–4" min="1" max="4"></label>
+          <label>余牌<input id="remaining" type="number" placeholder="0–70" min="0" max="70"></label>
         </div>
+        <label>四家点数（本人、下家、对家、上家）
+          <input id="scores" type="text" placeholder="例如 25000 25000 25000 25000" maxlength="44">
+        </label>
         <div id="rivers"></div>
         <p>牌河不重复填写已被鸣走的牌。确认后停止自动桌面分析，补录仅用于当前手牌。</p>
         <p id="table-error" role="alert" hidden></p>
@@ -213,6 +218,18 @@
           <button type="submit" id="apply-table" class="gold">确认桌况</button>
         </div>
       </form>
+    </section>
+
+    <section id="model-section" aria-label="Mortal 神经网络">
+      <div class="row">
+        <label class="switch">
+          <input id="model-auto" type="checkbox" role="switch" checked aria-describedby="model-note">
+          <span aria-hidden="true"></span>Mortal v3
+        </label>
+        <span id="model-state">加载中</span>
+        <span id="model-ms" title="本机模型决策用时，含规则核对" hidden></span>
+      </div>
+      <p id="model-note">本机推理，未就绪时使用规则。</p>
     </section>
 
     <section id="choices" aria-label="进张与备选" hidden>

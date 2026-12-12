@@ -36,6 +36,10 @@ def advise_riichi(hand: list[str], candidate: dict, context: TableContext | None
         return {"action": action, "discard": hand[index], "reason": reason + "仅在游戏允许立直时参考。"}
 
     if context:
+        if context.scores is not None and context.scores[0] < 1000:
+            return advice("hold", "点数不足 1000 点，不能立直。")
+        if context.remaining is not None and context.remaining < 4:
+            return advice("hold", "牌山不足 4 张，不能立直。")
         try:
             _validate(context.visible, "桌面牌")
             _, unseen = _inventory(hand, context.visible)

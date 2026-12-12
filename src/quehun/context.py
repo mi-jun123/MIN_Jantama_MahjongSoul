@@ -3,7 +3,7 @@
 from collections import Counter
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from .analysis import KINDS, dora_kind
 from .game import tile_name
@@ -12,6 +12,8 @@ _FACES = tuple(KINDS)
 _SEATS = ("本人", "下家", "对家", "上家")
 River = Annotated[list[str], Field(max_length=136)]
 Wind = Literal["E", "S", "W", "N"]
+Score = Annotated[int, Field(ge=-1_000_000, le=1_000_000, multiple_of=100)]
+RiverSlots = Annotated[list[Annotated[int, Field(ge=0, le=17)]], Field(max_length=18)]
 
 
 def _fits_melds(tiles: list[str], slots: int) -> bool:
@@ -48,6 +50,30 @@ class TableContext(BaseModel):
     melds: list[str] = Field(default_factory=list, max_length=16)
     seat_wind: Wind | None = None
     round_wind: Wind | None = None
+    scores: list[Score] | None = Field(default=None, min_length=4, max_length=4)
+    remaining: int | None = Field(default=None, ge=0, le=70)
+    kyoku: int | None = Field(default=None, ge=1, le=4)
+    river_slots: list[RiverSlots] | None = Field(default=None, min_length=4, max_length=4)
+
+    @model_validator(mode="after")
+    def check_slots(self):
+        if self.river_slots is not None:
+            for row, slots in zip(self.rivers, self.river_slots, strict=True):
+                if len(slots) != len(row) or slots != sorted(set(slots)):
+                    raise ValueError("牌河格位必须和对应牌河逐一匹配且严格递增")
+        return self
+
+    @property
+    def observed(self) -> bool:
+        return bool(
+            self.visible
+            or any(self.riichi)
+            or self.seat_wind
+            or self.round_wind
+            or self.scores
+            or self.kyoku
+            or self.remaining is not None
+        )
 
     @property
     def visible(self) -> list[str]:

@@ -43,6 +43,7 @@ async function post(kind, body, controller) {
 
 export function createTable({publish, onTable}) {
   let enabled = false, manual = false, context = null;
+  let riverSlots = null;
   const tracker = createRiverTracker();
   let offer = null, refreshOffer = false;
   let frameRequest = null, decisionRequest = null;
@@ -60,6 +61,22 @@ export function createTable({publish, onTable}) {
     // The hand band and table mask are read independently. Never append to
     // melds in an existing result, or count a just-called group twice.
     return detectedMelds ? {...context, melds: detectedMelds} : context;
+  }
+
+  function modelContext(effective) {
+    // Preserve holes in a partially recognized river. A correction supplies
+    // its own river without positions and must never inherit the old slots.
+    return effective && !manual && context && riverSlots
+      ? {...effective, river_slots: riverSlots} : effective || undefined;
+  }
+
+  function publishDiscard(state, effective) {
+    const evidence = state.status === 'ready' && !state.prompts?.includes('win') ? {
+      kind: 'discard', hand: state.hand, context: modelContext(effective),
+      previous: previous || undefined, drawn: state.added || undefined,
+      available: (state.prompts || []).filter(p => p === 'riichi'),
+    } : null;
+    publish(state, evidence);
   }
 
   function notify() {
@@ -115,6 +132,7 @@ export function createTable({publish, onTable}) {
 
   function reset(temporary = false, replacing = false) {
     tracker.reset();
+    riverSlots = null;
     refreshOffer = false;
     frameRequest?.abort();
     frameRequest = null;
@@ -156,7 +174,7 @@ export function createTable({publish, onTable}) {
     if (lockedHand && base.status === 'ready') {
       publish({...base, status: 'checking', candidates: [], selfBlocked: true,
         context_used: false, message: '本人立直状态待核对，暂停切牌建议。', note: ''});
-    } else publish(base);
+    } else publishDiscard(base, null);
   }
 
   function handOnly() {
@@ -174,18 +192,21 @@ export function createTable({publish, onTable}) {
       handOnly();
       return;
     }
-    const body = JSON.stringify({hand: base.hand, offered: offer.tile, seat: offer.seat,
-      in_river: true, available, context: effective});
-    if (body === signature) return;
+    const entry = {hand: base.hand, offered: offer.tile, seat: offer.seat,
+      in_river: true, available, context: effective};
+    const body = JSON.stringify(entry);
+    const key = JSON.stringify([body, riverSlots]);
+    if (key === signature) return;
     clearDecision();
-    signature = body;
+    signature = key;
     const request = decisionRequest = new AbortController();
     fallback();
     try {
       const {advice} = await post('call', body, request);
       if (request !== decisionRequest) return;
       used = Boolean(advice && advice.action !== 'check');
-      if (advice) publish({...base, call_advice: advice});
+      if (advice) publish({...base, call_advice: advice}, used
+        ? {...entry, kind: 'call', context: modelContext(effective)} : null);
     } catch {
       if (request === decisionRequest) handOnly();
     } finally {
@@ -210,9 +231,10 @@ export function createTable({publish, onTable}) {
       return;
     }
     const body = JSON.stringify({hand: base.hand, previous: previous || undefined, context: effective});
-    if (signature === body) return;
+    const key = JSON.stringify([body, riverSlots, base.prompts, base.added]);
+    if (signature === key) return;
     clearDecision();
-    signature = body;
+    signature = key;
     const request = decisionRequest = new AbortController();
     if (locked) {
       publish({...base, status: 'checking', candidates: [], message: '本人已立直，暂停常规舍牌建议。'});
@@ -234,8 +256,10 @@ export function createTable({publish, onTable}) {
         signature = '';
         note = '桌况未通过核对，本次未计入。';
       }
+      const decision = {...state, added: base.added, ms: base.ms, prompts: base.prompts};
       if (lockedHand && state.status === 'ready') fallback();
-      else publish({...state, added: base.added, ms: base.ms, prompts: base.prompts});
+      else if (used) publishDiscard(decision, effective);
+      else publish(decision);
     } catch {
       if (request !== decisionRequest) return;
       context = null;
@@ -312,6 +336,7 @@ export function createTable({publish, onTable}) {
   function enable(active, input = null) {
     enabled = active;
     tracker.reset();
+    riverSlots = null;
     refreshOffer = false;
     offer = null;
     frameRequest?.abort();
@@ -346,6 +371,7 @@ export function createTable({publish, onTable}) {
     if (swapTimer && now >= swapUntil) notify();
     if (validUntil && now >= validUntil) {
       tracker.reset();
+      riverSlots = null;
       context = null;
       offer = null;
       tableMs = null;
@@ -367,6 +393,7 @@ export function createTable({publish, onTable}) {
         if (request !== frameRequest) return;
         if (performance.now() - now >= 2200) throw Error('桌况已过期');
         context = data.context;
+        riverSlots = context && data.river_slots || null;
         const prompts = lastPrompt ? lastPrompt.split(',') : [];
         const inferred = tracker.observe(context && {...context, river_slots: data.river_slots},
           now, prompts);
@@ -383,6 +410,7 @@ export function createTable({publish, onTable}) {
         validUntil = now + 2200;
       } else {
         tracker.reset();
+        riverSlots = null;
         context = null;
         offer = null;
         tableMs = null;
@@ -391,6 +419,7 @@ export function createTable({publish, onTable}) {
     } catch {
       if (request !== frameRequest) return;
       tracker.reset();
+      riverSlots = null;
       context = null;
       offer = null;
       tableMs = null;

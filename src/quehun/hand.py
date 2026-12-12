@@ -7,6 +7,7 @@ from riichienv import calculate_shanten
 from .analysis import KINDS
 from .context import TableContext, safety_label
 from .game import tile, tile_name
+from .open_yaku import open_sets, ordinary_ron
 
 _FACES = tuple(KINDS)
 _DECK = tuple(tile(i) for i in range(136))
@@ -136,6 +137,7 @@ def analyze_hand(
     safe: list[str] | None = None,
     previous: list[str] | None = None,
     context: TableContext | None = None,
+    candidate_limit: int | None = 3,
 ) -> dict:
     """Rank discards from the concealed tiles in screen order.
 
@@ -148,6 +150,9 @@ def analyze_hand(
     Candidate safe_seats lists only riichi opponents with matching discards
     in their own rivers (1 next, 2 opposite, 3 previous).
     Improvement counts combine ordinary and red fives under the ordinary face.
+    For fully observed open tenpai without riichi threats, ron_priority is 2
+    for a confirmed ordinary yaku, 1 for uncertainty and 0 for no known ron
+    route (including visible discard furiten or no unseen waits).
     """
     _validate(hand, "手牌")
     if len(hand) not in (14, 11, 8, 5, 2):
@@ -172,7 +177,7 @@ def analyze_hand(
     own_river = set()
     own_riichi = context is not None and context.riichi[0]
     used = False
-    if context is not None and (context.visible or any(context.riichi)):
+    if context is not None and context.observed:
         try:
             unseen = _context_inventory(hand, visible or [], previous, blocked, context)
         except ValueError:
@@ -204,6 +209,10 @@ def analyze_hand(
         }
 
     own = Counter(t // 4 for t in ids)
+    forms = []
+    if used and context and context.melds and not threats and not genbutsu:
+        physical, _ = _inventory(hand + context.melds, [])
+        forms = open_sets(physical[len(hand) :], (14 - len(hand)) // 3)
     safe_seats = {k: [seat for seat, river in threats.items() if k in river] for k in own}
     coverage = {k: len(safe_seats[k]) if threats else int(k in genbutsu) for k in own}
     # Equal copies give the same shape. Point to the rightmost matching slot,
@@ -233,8 +242,19 @@ def analyze_hand(
             safety = "已标记为现物"
         if safety:
             reason += safety + "。"
-        if shanten == 0 and (own_river or inferred) and _discarded_wait(after, own_river | {kind}):
+        furiten = (
+            shanten == 0 and bool(own_river or inferred) and _discarded_wait(after, own_river | {kind})
+        )
+        if furiten:
             reason += "所听牌含本人舍牌，注意振听。"
+        priority = None
+        if shanten == 0 and forms:
+            if furiten:
+                priority = 0
+            else:
+                wins = [unseen[KINDS[item["tile"]]][0] for item in improvements]
+                priority, detail = ordinary_ron(after, forms, wins, context)
+                reason += detail
         if bonuses[kind] or name.endswith("r"):
             reason += "会打出宝牌。"
         candidates.append(
@@ -247,6 +267,7 @@ def analyze_hand(
                 reason=reason,
                 safety=safety,
                 safe_seats=safe_seats[kind].copy(),
+                **({"ron_priority": priority} if priority is not None else {}),
             )
         )
 
@@ -263,6 +284,7 @@ def analyze_hand(
             -coverage[kind] if defend else 0,
             c["ukeire"] == 0,
             c["shanten"],
+            -c.get("ron_priority", 1),
             -c["ukeire"],
             -coverage[kind],
             bonuses[kind] + c["tile"].endswith("r"),
@@ -270,7 +292,10 @@ def analyze_hand(
             kind,
         )
 
-    note += "进张为未见上限，未核实役种和全部振听条件。"
+    if any("ron_priority" in c for c in candidates):
+        note += "进张为牌形未见上限，仅核对普通荣和与已见舍牌振听。"
+    else:
+        note += "进张为未见上限，未核实役种和全部振听条件。"
     if len(hand) < 14:
         note += f"按 {(14 - len(hand)) // 3} 组固定面子计算。"
     if threats:
@@ -281,7 +306,7 @@ def analyze_hand(
         note += "现物仅针对对应立直家。" if genbutsu else "未评估放铳风险。"
     return {
         "status": "ready",
-        "candidates": sorted(candidates, key=order)[:3],
+        "candidates": sorted(candidates, key=order)[:candidate_limit],
         **meta,
         "note": note,
     }

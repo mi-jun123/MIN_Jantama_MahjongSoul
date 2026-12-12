@@ -7,7 +7,15 @@ from riichienv import calculate_shanten
 
 from .analysis import DRAGONS, KINDS
 from .context import TableContext, _fits_melds
-from .hand import _discarded_wait, _infer_call, _inventory, _retention, _validate, validate_waiting_hand
+from .hand import (
+    _discarded_wait,
+    _infer_call,
+    _inventory,
+    _retention,
+    _validate,
+    analyze_hand,
+    validate_waiting_hand,
+)
 
 _SIMPLES = frozenset(k for k in range(27) if 0 < k % 9 < 8)
 _ALL = frozenset(range(34))
@@ -92,12 +100,15 @@ def advise_call(
     context: TableContext | None = None,
     *,
     available: set[str] | None = None,
+    options_out: list[dict] | None = None,
 ) -> dict | None:
     """Compare a legal post-call discard to passing on this opponent's tile.
 
     Seat order is next, opposite, previous (1, 2, 3). The offered tile must
     already be removed from the river, and melds describe our own prior sets.
     Direct improvements count unseen copies that preserve the proposed route.
+    If requested, collect every viable continuation in the same rule order
+    so a separate policy can compare distinct chi shapes and pon to passing.
     """
     validate_waiting_hand(hand)
     _validate([offered], "对方舍牌")
@@ -119,6 +130,8 @@ def advise_call(
         return dict(reply, reason="可能和牌，先核对荣和、役种和振听。")
     if table.riichi[0] or not options:
         return None
+    if table.remaining == 0:
+        return dict(reply, reason="牌山已尽，不能吃碰，请先核对荣和。")
     slots = (13 - len(hand)) // 3
     if len(table.melds) < 3 * slots or not _fits_melds(table.melds, slots):
         return dict(reply, reason="本人副露缺失或不符，请核对。")
@@ -133,6 +146,7 @@ def advise_call(
     bonuses = table.bonuses
     best = None
     best_key = None
+    eligible = []
     has_discard = has_route = False
     for action, i, j in options:
         consumed = [hand[i], hand[j]]
@@ -166,13 +180,12 @@ def advise_call(
                 continue
             loss = bonuses[kind] + discard.endswith("r")
             key = (shanten, -ukeire, loss, _retention(kind, own), kind, action, sorted(consumed))
-            if best_key is None or key < best_key:
-                best_key = key
+            if options_out is not None or best_key is None or key < best_key:
                 stage = "听牌" if shanten == 0 else f"{shanten} 向听"
                 reason = f"{label}，{stage}，最多 {ukeire} 张进张。"
                 if loss:
                     reason += "会打出宝牌。"
-                best = dict(
+                candidate = dict(
                     reply,
                     action=action,
                     consumed=consumed,
@@ -181,6 +194,12 @@ def advise_call(
                     ukeire=ukeire,
                     reason=reason,
                 )
+                if options_out is not None:
+                    eligible.append((key, candidate))
+                if best_key is None or key < best_key:
+                    best_key, best = key, candidate
+    if options_out is not None:
+        options_out.extend(item for _, item in sorted(eligible, key=lambda pair: pair[0]))
     if best:
         return best
     if not has_discard:
@@ -190,3 +209,43 @@ def advise_call(
     if threats:
         return dict(reply, reason="有人立直，未找到兼顾现物的听牌方案。")
     return dict(reply, reason="吃碰后未见稳妥的牌效提升。")
+
+
+def analyze_discard(
+    hand: list[str],
+    previous: list[str] | None,
+    context: TableContext | None,
+    *,
+    candidate_limit: int | None = 3,
+) -> dict:
+    """Keep the same viable routes on both sides of a visible call.
+
+    Without a complete newest group the previous hand can still establish
+    kuikae, but cannot tell us which outside tile (or red five) was called.
+    """
+    result = analyze_hand(hand, previous=previous, context=context, candidate_limit=None)
+    candidates = result["candidates"]
+    if (
+        previous
+        and result["call_limits"]
+        and candidates
+        and result["context_used"]
+        and context
+        and len(context.melds) == 14 - len(hand)
+    ):
+        spent = Counter(previous) - Counter(hand)
+        newest = Counter(context.melds[:3])
+        if spent.total() == 2 and spent <= newest and _fits_melds(context.melds[:3], 1):
+            offered = next((newest - spent).elements())
+            before = context.model_copy(update={"melds": context.melds[3:]})
+            action = "pon" if len({t[:2] for t in newest}) == 1 else "chi"
+            options = []
+            # A pon has identical rule follow-ups in every direction. No
+            # guessed seat or synthetic event enters the model features.
+            advise_call(previous, offered, 3, before, available={action}, options_out=options)
+            viable = {option["discard"] for option in options if Counter(option["consumed"]) == spent}
+            compatible = [item for item in candidates if item["tile"] in viable]
+            if compatible:
+                candidates = compatible
+    result["candidates"] = candidates[:candidate_limit]
+    return result

@@ -260,7 +260,7 @@ header > img { width: 34px; }
 }
 #editor { margin-top: 5px; }
 #editor > label { color: var(--muted); font-size: 12px; }
-#hand-input, #table-editor input[type=text] {
+#hand-input, #table-editor input[type=text], #table-editor input[type=number] {
   display: block;
   width: 100%;
   min-width: 0;
@@ -277,8 +277,13 @@ header > img { width: 34px; }
 #edit-hint, #edit-error { margin-block: 4px 2px; min-height: 39px; align-content: center; }
 #edit-error:not([hidden]) + #edit-hint { display: none; }
 
-#table-section { border-top: 1px solid var(--edge); padding: 6px 0 9px; }
-#table-section .row { gap: 10px; }
+#table-section, #model-section { border-top: 1px solid var(--edge); padding: 6px 0 9px; }
+#table-section .row, #model-section .row { gap: 10px; }
+#model-state, #model-ms, #model-note { color: var(--muted); font-size: 12px; }
+#model-state { margin-right: auto; }
+#model-section[data-engine=mortal] #model-state { color: var(--mint); }
+#model-section[data-engine=rules] #model-state { color: var(--gold); }
+#model-note { line-height: 20px; min-height: 20px; }
 .switch, #table-facts, #indicators, .river label {
   display: flex;
   align-items: center;
@@ -347,7 +352,7 @@ header > img { width: 34px; }
 }
 #table-editor p { margin-block: 5px; }
 #table-editor label { font-size: 13px; }
-#table-editor input[type=text] { padding: 5px 7px; margin-block: 3px; }
+#table-editor input[type=text], #table-editor input[type=number] { padding: 5px 7px; margin-block: 3px; }
 #table-editor input::placeholder { font-size: 12px; }
 .table-fields, .river { display: grid; gap: 8px; align-items: center; }
 .table-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); margin-block: 8px 4px; }
@@ -483,7 +488,7 @@ nav { gap: 17px; margin-top: 7px; }
 .floating #best-tile { --pai: 39px; }
 .floating #best { font-size: 24px; line-height: 1.25; }
 .floating .hand-section { margin-block: 6px; }
-.floating #table-section { padding: 3px 0 6px; }
+.floating #table-section, .floating #model-section { padding: 3px 0 6px; }
 .floating #table-section:has(#table-auto:checked) #table-privacy { display: none; }
 .floating #alternatives summary { min-height: 39px; --pai: 21px; }
 .floating #improvements summary { min-height: 33px; }
