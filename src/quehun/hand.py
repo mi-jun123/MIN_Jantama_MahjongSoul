@@ -171,6 +171,8 @@ def analyze_hand(
         try:
             unseen = _context_inventory(hand, visible or [], previous, blocked, context)
         except ValueError:
+            # Seatless marks cannot replace a rejected riichi observation.
+            genbutsu.clear()
             note += "桌面信息冲突，已忽略额外可见牌和现物标记。"
         else:
             used = True

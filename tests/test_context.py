@@ -95,6 +95,16 @@ def test_manual_genbutsu_does_not_invent_a_seat():
     assert first["safe_seats"] == []
 
 
+def test_conflicting_red_five_does_not_restore_unattributed_genbutsu():
+    # FAR already holds the sole red 5s. Dropping the conflicting context
+    # must not make a seatless mark look safe against its riichi player.
+    table = TableContext(indicators=["5sr"], riichi=[False, True, False, False])
+    result = analyze_hand(FAR, safe=["1m"], context=table)
+    assert not result["context_used"] and "冲突" in result["note"]
+    assert "优先打现物" not in result["note"]
+    assert result["candidates"] == analyze_hand(FAR)["candidates"]
+
+
 def test_near_tenpai_preserves_efficiency_and_warns_about_riichi_and_exhausted_furiten_wait():
     context = TableContext(
         rivers=[["5sr"], ["3s", "5s"], ["5s", "5s"], []],
@@ -137,6 +147,27 @@ def test_old_meld_without_current_call_and_kan_copies_are_counted():
     result = analyze_hand(current, previous=[*current, "1s", "3s"], context=context)
     assert result["context_used"]
     assert result["candidates"][0]["improvements"] == [{"tile": "2s", "count": 3}]
+
+
+@pytest.mark.parametrize(
+    ("latest", "indicator", "valid"),
+    [
+        ("3s 4s 5sr", "5mr", True),  # Three distinct red fives across the melds and indicator.
+        ("3s 4s 5sr", "5sr", False),  # Duplicate red five.
+        ("3s 4s 6s", "5mr", False),  # Broken run.
+        ("7m 8m 9m", "5mr", False),  # Legal run, incompatible with the consumed tiles.
+    ],
+)
+def test_complete_meld_reading_with_old_kan_and_two_sided_chi(latest, indicator, valid):
+    current = "2p 3p 4p 3s 4s E E 9m".split()
+    table = TableContext(indicators=[indicator], melds=["5p", "5pr", "5p", "5p", *latest.split()])
+    result = analyze_hand(current, previous=[*current, "3s", "4s"], context=table)
+    assert result["context_used"] is valid
+    assert result["call_limits"] == ["2s", "5s"]
+    assert result["candidates"][0]["improvements"] == [
+        {"tile": "2s", "count": 4},
+        {"tile": "5s", "count": 3 if valid else 4},
+    ]
 
 
 @pytest.mark.parametrize(

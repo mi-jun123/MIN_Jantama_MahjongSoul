@@ -6,6 +6,7 @@ tile from neighbours, the player's hand or the number of tiles left.
 """
 
 from dataclasses import dataclass
+from typing import NamedTuple
 
 import numpy as np
 from PIL import Image
@@ -29,6 +30,14 @@ class Slot:
     width: int
     height: int
     rim: float
+
+
+class Match(NamedTuple):
+    slot: Slot
+    label: str
+    quality: float
+    margin: float
+    bars: str | None = None
 
 
 def _views(image, center):
@@ -96,7 +105,7 @@ def _locations(rim, seat, sideways):
         size = [(h, w) for w, h in size]
     values = np.stack([rim(x.ravel()[None, :], y.ravel()[:, None], w, h) for w, h in size])
     grid = values.reshape((3, 3, len(dy), 6, len(dx))).transpose(1, 3, 0, 2, 4)
-    scores = grid - abs(dx) * 0.018 - abs(dy[:, None]) * 0.028
+    scores = grid - abs(dx) * 0.018 - abs(dy[:, None]) * 0.06
     slots = []
     for row in range(3):
         for col in range(6):
@@ -109,6 +118,34 @@ def _locations(rim, seat, sideways):
                 Slot(seat, row * 6 + col, sideways, int(x[col, j]), int(y[row, i]), *size[k], strength)
             )
     return slots
+
+
+def _bars(pixels, slot):
+    """Check the upper numeral of a likely 1m or 2m before using it in defence.
+
+    The large shared red symbol can dominate the whole-tile similarity.
+    A single dark stroke has a narrow peak. Two strokes need two separated
+    peaks, a lighter valley between them and a longer lower stroke.
+    """
+    if slot.sideways:
+        return None
+    y = (2, 5, 6, 4)[slot.seat]
+    levels = pixels[y : y + 15, 5:25, :].min(axis=2).mean(axis=1)
+    ink = 1 - levels / max(levels.max(), 1)
+    peak = int(ink.argmax())
+    if (
+        4 <= peak <= 9
+        and ink[peak] > 0.42
+        and ink.sum() < 2.65
+        and ink.sum() - ink[peak - 3 : peak + 4].sum() < 0.32
+    ):
+        return "1m"
+    if 8 <= peak <= 13 and ink[peak] > 0.32 and ink.sum() < 3.75:
+        above = int(ink[1 : peak - 3].argmax()) + 1
+        valley = ink[above + 1 : peak].min()
+        if ink[above] > 0.17 and ink[above] < 0.90 * ink[peak] and valley < ink[above] * 0.72:
+            return "2m"
+    return None
 
 
 def _match(views, slots, refs):
@@ -151,10 +188,16 @@ def _match(views, slots, refs):
     ids = best.argmax(axis=1)
     top = best[np.arange(n), ids]
     runner = np.partition(best, -2, axis=1)[:, -2]
-    return [
-        (s, faces.LABELS[i], float(q), float(q - r))
-        for s, i, q, r in zip(slots, ids, top, runner, strict=True)
-    ]
+    matches = []
+    for k, (s, i, q, r) in enumerate(zip(slots, ids, top, runner, strict=True)):
+        label = faces.LABELS[i]
+        bars = None
+        if label in ("1m", "2m") and q > 0.845 and s.rim > 2.05:
+            bars = _bars(pixels[k], s)
+            if bars and best[k, faces.LABELS.index(bars)] < q - 0.075:
+                bars = None
+        matches.append(Match(s, label, float(q), float(q - r), bars))
+    return matches
 
 
 def _candidates(image):
@@ -172,21 +215,24 @@ def _candidates(image):
 
 def _select(candidates):
     # Competing upright and rotated proposals for one cell are exclusive.
-    # Keep only well-separated classes. The two top strokes in 2m can
-    # contract into one at river resolution, so be stricter with 1m.
+    # Most labels need both high similarity and a margin over the next
+    # label. A very distinct shape can tolerate some loss of contrast.
     winners = {}
     for item in candidates:
-        slot, label, quality, margin = item
-        key = (slot.seat, slot.index)
-        merit = quality + 0.038 * slot.rim
+        key = (item.slot.seat, item.slot.index)
+        merit = item.quality + 0.038 * item.slot.rim
         if key not in winners or merit > winners[key][0]:
             winners[key] = (merit, item)
     result = [[None] * 18 for _ in range(4)]
     sideways = [False] * 4
-    for _, (slot, label, quality, margin) in winners.values():
-        if quality < 0.875 or margin < 0.04:
-            continue
-        if label == "1m" and margin < 0.046:
+    for _, (slot, label, quality, margin, bars) in winners.values():
+        if label in ("1m", "2m"):
+            if not bars:
+                continue
+            label = bars
+        elif (quality < 0.875 or margin < 0.04) and not (
+            quality >= 0.84 and margin >= 0.08 and slot.rim >= 2.35
+        ):
             continue
         if slot.sideways:
             if quality < 0.90 or margin < 0.05 or slot.rim < 2.40:

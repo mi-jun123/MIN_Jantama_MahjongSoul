@@ -38,8 +38,8 @@ def test_each_seat_in_player_right_opposite_left_order(seat):
 
 def test_decorations_on_both_sides_and_textured_gold_bar():
     image = _board([1], (251, 168, 180))
-    _paint(image, _SLOTS[3], (245, 225, 87))
-    _paint(image, (-108, -4, -102, 4), (120, 87, 34))
+    _paint(image, (-111, -26, -98, 26), (245, 225, 87))
+    _paint(image, (-108, -4, -102, 4), (201, 122, 30))
     assert marks.read_riichi_marks(image) == [False, True, False, True]
 
 

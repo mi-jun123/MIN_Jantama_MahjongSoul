@@ -123,8 +123,10 @@ def _marked(band, start, stop):
     # a bright, wide body with high-contrast lettering across its middle.
     orange = (r >= g - 5) & (g > b + 32) & (g > 110) & (b < 160)
     if orange[bright].mean() > 0.70:
-        middle = g[2:-2, 16:-16]
-        return bool(bright.mean() > 0.68 and (g > 210).mean() > 0.26 and (middle < 165).mean() > 0.05)
+        lettering = (g < 165) & bright
+        return bool(
+            bright.mean() > 0.68 and (g > 210).mean() > 0.26 and lettering[3:-3, 16:-16].mean() > 0.05
+        )
     return True
 
 

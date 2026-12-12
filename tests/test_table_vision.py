@@ -30,19 +30,52 @@ def sample_slot(seat, index, side=False, strength=3.0):
 def test_one_winner_per_slot_keeps_discard_order_and_rejects_ambiguous_manzu():
     row, sideways = rivers._select(
         [
-            (sample_slot(1, 3), "5pr", 0.965, 0.12),
-            (sample_slot(1, 3, True), "F", 0.92, 0.06),
-            (sample_slot(1, 2), "1m", 0.92, 0.043),
-            (sample_slot(1, 0), "E", 0.94, 0.09),
-            (sample_slot(2, 1, True), "7p", 0.98, 0.11),
-            (sample_slot(0, 1, True, 2.2), "5p", 0.92, 0.07),
-            (sample_slot(0, 0), "P", 0.83, 0.33),
+            rivers.Match(sample_slot(1, 3), "5pr", 0.965, 0.12),
+            rivers.Match(sample_slot(1, 3, True), "F", 0.92, 0.06),
+            rivers.Match(sample_slot(1, 2), "1m", 0.92, 0.043),
+            rivers.Match(sample_slot(1, 0), "E", 0.94, 0.09),
+            rivers.Match(sample_slot(2, 1, True), "7p", 0.98, 0.11),
+            rivers.Match(sample_slot(0, 1, True, 2.2), "5p", 0.92, 0.07),
+            rivers.Match(sample_slot(0, 0), "P", 0.83, 0.33),
         ]
     )
     assert row[1][:4] == ["E", None, None, "5pr"]
     assert row[2][1] == "7p"
     assert not any(row[0]) and not any(row[3])
     assert sideways == [False, False, True, False]
+
+
+@pytest.mark.parametrize("seat", range(4))
+def test_count_bars_in_upper_numeral_or_drop_ambiguous_manzu(seat):
+    slot = sample_slot(seat, 0)
+    pixels = np.full((45, 30, 3), 220, dtype=np.float32)
+    y = (2, 5, 6, 4)[seat]
+    pixels[y + 6 : y + 9, 6:24] = 60
+    assert rivers._bars(pixels, slot) == "1m"
+    pixels.fill(220)
+    pixels[y + 3 : y + 5, 9:21] = 100
+    pixels[y + 9 : y + 12, 6:24] = 80
+    assert rivers._bars(pixels, slot) == "2m"
+    row, _ = rivers._select([rivers.Match(slot, "1m", 0.91, 0.023, "2m")])
+    assert row[seat][0] == "2m"
+    pixels[y + 3 : y + 12, 6:24] = 80
+    assert rivers._bars(pixels, slot) is None
+    assert rivers._bars(pixels, sample_slot(seat, 0, True)) is None
+
+
+def test_geometric_match_uses_original_seat_and_corrects_sideways_symbol():
+    # The symbol is an asymmetric array of bicolour blocks, unrelated to game art.
+    pattern = Image.new("RGB", (30, 45), (220, 220, 220))
+    pattern.paste((156, 20, 30), (7, 6, 21, 13))
+    pattern.paste((35, 35, 35), (6, 19, 13, 37))
+    source = Image.new("RGB", (288, 221), (47, 63, 51))
+    source.paste(pattern.transpose(Image.Transpose.ROTATE_90), (32, 47))
+    anchors = [rivers.Slot(2, 5, True, 32, 47, 45, 30, 3.25)]
+    vectors = np.zeros((1, 37, 451), dtype=np.float32)
+    vectors[0, faces.LABELS.index("N")] = faces.features([pattern])[0]
+    row, side = rivers._select(rivers._match([None, None, source, None], anchors, vectors))
+    assert row[2][5] == "N" and side == [False, False, True, False]
+    assert not any(row[0])
 
 
 def test_blank_frame_has_no_table_and_no_candidates(monkeypatch):
