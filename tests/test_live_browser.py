@@ -22,7 +22,7 @@ frame.height = 540;
 const c = frame.getContext('2d');
 const mock = window.capture = {
     lift: 0, count: 14, calls: 0, frozen: false, fail: false, hold: 0, states: [],
-    decisions: [], shown: [], masks: [], reads: 0,
+    decisions: [], contexts: [], shown: [], masks: [], reads: 0,
 };
 function draw() {
     if (mock.frozen) return;
@@ -74,6 +74,10 @@ window.fetch = async (url, options) => {
         if (mock.failTable) throw new TypeError("Table service offline");
         return Response.json({context: info, ms:4, note:info ? '' : '牌河未确认'});
     }
+    if (url === '/api/live/hand' && JSON.parse(options.body).context) {
+        mock.contexts.push(JSON.parse(options.body));
+        if (mock.delayContext) await new Promise(resolve => {mock.releaseContext = resolve});
+    }
     if (url === '/api/live/hand' && JSON.parse(options.body).previous) {
         mock.decisions.push(JSON.parse(options.body));
         const response = await real(url, options);
@@ -82,8 +86,9 @@ window.fetch = async (url, options) => {
     }
     if (url !== '/api/live/frame') return real(url, options);
     if (options.body.type !== 'image/jpeg') throw Error('Expected an encoded crop');
-    const result = mock.timeline?.[mock.count] ??
+    const result = mock.once ?? mock.timeline?.[mock.count] ??
         (mock.count === 13 ? mock.waiting : mock.replace ? mock.other : mock.ready);
+    mock.once = null;
     if (++mock.calls === mock.hold) await new Promise(resolve => {mock.release = resolve});
     if (mock.fail) throw new TypeError('Local service offline');
     return Response.json(result);
@@ -354,6 +359,19 @@ def test_late_call_reply_does_not_leak_into_next_turn(sidebar, base_url):
     assert page.locator("#hand button").count() == 10
 
 
+def test_single_missed_face_does_not_end_kuikae(sidebar, base_url):
+    page = sidebar
+    start_call_scene(page, base_url)
+    page.evaluate("capture.delayDecision = false; capture.count = 11")
+    status(page, "ready")
+    before = page.evaluate("capture.calls")
+    page.evaluate("capture.once = capture.timeline[10]; capture.lift = 12")
+    page.wait_for_function("n => capture.calls >= n + 3", arg=before)
+    status(page, "ready")
+    assert "三筒、六筒" in page.locator("#message").inner_text()
+    assert set(page.evaluate("capture.shown.filter(Boolean)")) == {"建议打 九万"}
+
+
 def test_one_waiting_frame_is_not_a_trusted_call_baseline(sidebar, base_url):
     page = sidebar
     start_call_scene(page, base_url, hold_second=True)
@@ -436,6 +454,222 @@ def test_table_crop_is_opt_in_masked_and_falls_back_on_failure(sidebar, base_url
     status(page, "waiting")
     assert not page.locator("#table-facts").is_visible()
     assert page.evaluate("capture.reads") == before
+
+
+def watch_discards(page):
+    page.evaluate("""() => {
+        const best = document.querySelector('#best');
+        new MutationObserver(() => {
+            if (best.textContent) capture.shown.push(best.textContent);
+        }).observe(best, {childList:true});
+    }""")
+
+
+def test_own_riichi_holds_through_expiration_and_temporary_missing_marks(sidebar):
+    page = sidebar
+    page.evaluate("capture.context = {riichi: [true, false, false, false]}")
+    page.locator("#table-auto").check()
+    page.locator("#share").click()
+    page.locator('#table-section[data-used="true"]').wait_for()
+    assert page.locator("#answer").is_hidden()
+    watch_discards(page)
+    page.evaluate("capture.delayTable = true")
+    page.wait_for_function("!!capture.releaseTable")
+    page.wait_for_function("document.querySelector('#table-hint').textContent.includes('已过期')")
+    assert page.locator("#table-facts").is_hidden()
+    assert page.locator("#answer").is_hidden()
+    page.evaluate("capture.delayTable = false; capture.releaseTable()")
+    page.locator('#table-section[data-used="true"]').wait_for()
+    # A single unconfirmed negative, then a failed table request, may not
+    # restore the ordinary discard for this same locked hand.
+    page.evaluate("capture.context = {indicators:['4s'], riichi:[false,false,false,false]}")
+    page.wait_for_function("!document.querySelector('#riichi-seats').textContent")
+    page.evaluate("capture.failTable = true")
+    page.wait_for_function("document.querySelector('#table-hint').textContent.includes('暂不可用')")
+    assert not page.evaluate("capture.shown")
+    assert page.locator("#answer").is_hidden()
+    assert page.locator("#table-section").get_attribute("data-used") == "false"
+    page.evaluate("capture.failTable = false; capture.context = null; capture.replace = true")
+    status(page, "ready")
+    assert "九筒" in page.locator("#hand button").nth(4).get_attribute("aria-label")
+
+
+def test_manual_riichi_survives_a_bad_hand_frame_and_repeated_hover(sidebar):
+    page = sidebar
+    page.locator("#share").click()
+    status(page, "ready")
+    page.locator("#edit-table").click()
+    page.locator("#riichi-0").check()
+    page.locator("#apply-table").click()
+    page.locator('#table-section[data-used="true"]').wait_for()
+    watch_discards(page)
+    before = page.evaluate("capture.calls")
+    page.evaluate("capture.once = {status:'checking', message:'暂时无法识别'}; capture.lift = 12")
+    page.wait_for_function("n => capture.calls >= n + 3", arg=before)
+    assert page.locator("#answer").is_hidden()
+    for lift in (15, 0, 12):
+        before = page.evaluate("capture.calls")
+        page.evaluate("lift => capture.lift = lift", lift)
+        page.wait_for_function("n => capture.calls > n", arg=before)
+    assert not page.evaluate("capture.shown")
+    assert page.locator("#clear-table").is_visible()
+    page.locator("#clear-table").click()
+    status(page, "ready")
+    assert page.locator("#table-section").get_attribute("data-used") == "false"
+
+
+@pytest.mark.parametrize("failure", ["network", "inventory"])
+def test_manual_riichi_cannot_be_released_by_an_invalid_decision(sidebar, failure):
+    page = sidebar
+    page.locator("#share").click()
+    status(page, "ready")
+    page.locator("#edit-table").click()
+    page.locator("#riichi-0").check()
+    if failure == "network":
+        page.route("**/api/live/hand", lambda route: route.abort(), times=1)
+    else:
+        page.locator("#indicator-input").fill("1111m")
+    watch_discards(page)
+    page.locator("#apply-table").click()
+    page.locator("#table-hint").wait_for()
+    status(page, "checking")
+    assert page.locator("#answer").is_hidden()
+    before = page.evaluate("capture.calls")
+    page.evaluate("capture.lift = 12")
+    page.wait_for_function("n => capture.calls > n", arg=before)
+    assert not page.evaluate("capture.shown")
+    assert page.locator("#table-section").get_attribute("data-used") == "false"
+    page.locator("#clear-table").click()
+    status(page, "ready")
+
+
+def test_confirmed_melds_combine_with_table_keep_kuikae_and_allow_manual_override(sidebar, base_url):
+    page = sidebar
+    start_call_scene(page, base_url)
+    page.evaluate("""() => {
+        capture.delayDecision = false;
+        capture.context = {indicators:['1m'], melds:[]};
+        capture.timeline[11].detected_melds = ['3p','4p','5p'];
+    }""")
+    page.locator("#table-auto").check()
+    page.evaluate("capture.count = 11")
+    page.locator('#table-section[data-used="true"]').wait_for()
+    assert page.evaluate("capture.contexts.at(-1)") == {
+        "hand": AFTER_CHI,
+        "previous": BEFORE_CHI,
+        "context": {"indicators": ["1m"], "melds": ["3p", "4p", "5p"]},
+    }
+    assert "本人副露 3 张" in page.locator("#meld-count").inner_text()
+    assert "三筒、六筒" in page.locator("#message").inner_text()
+    page.locator("#edit-table").click()
+    assert page.locator("#meld-input").input_value() == "345p"
+    page.locator("#meld-input").fill("456p")
+    page.locator("#apply-table").click()
+    page.wait_for_function("document.querySelector('#table-state').textContent === '手动已计入'")
+    assert not page.locator("#table-auto").is_checked()
+    before = page.evaluate("capture.calls")
+    page.evaluate("capture.lift = 12")
+    page.wait_for_function("n => capture.calls > n", arg=before)
+    assert page.evaluate("capture.contexts.at(-1).context.melds") == ["4p", "5p", "6p"]
+    assert not {"建议打 三筒", "建议打 六筒"}.intersection(page.evaluate("capture.shown"))
+    change_to_waiting(page, 10)
+    assert page.locator("#table-facts").is_hidden()
+    assert page.locator("#clear-table").is_hidden()
+
+
+def test_melds_require_two_consecutive_live_frames_and_discard_late_results(sidebar, base_url):
+    page = sidebar
+    start_call_scene(page, base_url)
+    page.evaluate("capture.delayDecision = false; capture.count = 11")
+    status(page, "ready")
+    page.evaluate("""() => {
+        capture.once = {...capture.timeline[11], detected_melds: ['4p','5p','6p']};
+        capture.timeline[11].detected_melds = ['3p','4p','5p'];
+        capture.hold = capture.calls + 3;
+    }""")
+    page.locator("#table-auto").check()
+    page.wait_for_function("!!capture.release")
+    assert not page.evaluate("capture.contexts.length")
+    assert page.locator("#meld-count").is_hidden()
+    page.evaluate("capture.release()")
+    page.locator('#table-section[data-used="true"]').wait_for()
+    assert page.evaluate("capture.contexts.map(x => x.context)") == [{"melds": ["3p", "4p", "5p"]}]
+    assert "三筒、六筒" in page.locator("#message").inner_text()
+    # Missing detections must invalidate the previous group, even if the
+    # concealed tiles are unchanged and the last table response is still valid.
+    page.evaluate("capture.timeline[11].detected_melds = []; capture.lift = 12")
+    page.locator("#meld-count").wait_for(state="hidden")
+    assert page.locator("#table-section").get_attribute("data-used") == "false"
+    assert "三筒、六筒" in page.locator("#message").inner_text()
+    page.evaluate("""() => {
+        capture.delayContext = true;
+        capture.timeline[11].detected_melds = ['3p','4p','5p'];
+        capture.lift = 0;
+    }""")
+    page.wait_for_function("!!capture.releaseContext")
+    page.locator("#table-auto").uncheck()
+    page.evaluate("capture.releaseContext()")
+    change_to_waiting(page, 10)
+    assert page.locator("#table-facts").is_hidden()
+    assert not {"建议打 三筒", "建议打 六筒"}.intersection(page.evaluate("capture.shown"))
+
+
+def test_screenshot_melds_are_single_frame_and_never_used_without_opt_in(sidebar, base_url):
+    page = sidebar
+    data = page.request.post(base_url + "api/live/hand", data={"hand": AFTER_CHI}).json()
+    data["detected_melds"] = ["3p", "4p", "5pr"]
+    page.evaluate("v => capture.ready = v", data)
+    image = base64.b64decode(page.evaluate("capture.png()"))
+    page.locator("#image-file").set_input_files(
+        {"name": "mock.png", "mimeType": "image/png", "buffer": image}
+    )
+    status(page, "ready")
+    assert not page.evaluate("capture.contexts.length || capture.reads")
+    assert page.locator("#meld-count").is_hidden()
+    page.locator("#table-auto").check()
+    page.locator('#table-section[data-used="true"]').wait_for()
+    assert page.evaluate("capture.contexts.at(-1).context") == {"melds": data["detected_melds"]}
+    page.locator("#edit-table").click()
+    assert page.locator("#meld-input").input_value() == "340p"
+    page.locator("#cancel-table").click()
+    page.locator("#table-auto").uncheck()
+    assert page.locator("#meld-count").is_hidden()
+    assert page.locator("#table-state").inner_text() == "仅手牌"
+    assert page.locator("#table-section").get_attribute("data-used") == "false"
+
+
+@pytest.mark.parametrize("count", [10, 7, 4, 1])
+def test_waiting_melds_are_reviewable_but_never_applied_to_next_hand(sidebar, base_url, count):
+    page = sidebar
+    timeline = {}
+    for size in (count, count + 1):
+        reply = page.request.post(base_url + "api/live/hand", data={"hand": AFTER_CHI[:size]})
+        assert reply.ok
+        timeline[str(size)] = reply.json()
+    timeline[str(count)]["detected_melds"] = ["3p", "4p", "5p"]
+    page.evaluate(
+        "([data, n]) => {capture.timeline = data; capture.count = n; capture.hold = 2}",
+        [timeline, count],
+    )
+    page.locator("#table-auto").check()
+    page.locator("#share").click()
+    page.wait_for_function("!!capture.release")
+    status(page, "waiting")
+    assert page.locator("#meld-count").is_hidden()
+    page.evaluate("capture.release()")
+    page.locator("#meld-count").wait_for()
+    assert page.locator("#meld-count").inner_text() == "本人副露 3 张"
+    assert page.locator("#table-section").get_attribute("data-used") == "false"
+    assert page.locator("#answer").is_hidden()
+    page.locator("#edit-table").click()
+    assert page.locator("#meld-input").input_value() == "345p"
+    assert page.locator("#apply-table").is_disabled()
+    page.locator("#cancel-table").click()
+    page.evaluate("capture.count++")
+    status(page, "ready")
+    assert page.locator("#meld-count").is_hidden()
+    assert page.locator("#table-section").get_attribute("data-used") == "false"
+    assert not page.evaluate("capture.contexts")
 
 
 def test_table_context_keeps_kuikae_guard_and_rejects_stale_data(sidebar, base_url):

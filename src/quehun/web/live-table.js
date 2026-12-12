@@ -44,53 +44,121 @@ export function createTable({publish, onTable}) {
   let nextRead = 0, validUntil = 0, tableMs = null;
   let lastHand = '', sampledAt = -Infinity;
   let base = null, previous = null, signature = '', note = '', used = false;
+  let lockedHand = '', correctedHand = '', pending = 0;
+  let detectedMelds = null, pendingMelds = '';
+
+  const handKey = hand => [...hand].sort().join(',');
+
+  function combined() {
+    // The hand band and table mask are read independently. Never append to
+    // melds in an existing result, or count a just-called group twice.
+    return detectedMelds ? {...context, melds: detectedMelds} : context;
+  }
 
   function notify() {
-    onTable({enabled, manual, context, note, used, tableMs});
+    const message = detectedMelds && !context && tableMs !== null
+      ? '已识别本人副露，宝牌与牌河未确认。' : note;
+    onTable({enabled, manual, context: combined(), note: message, used, tableMs});
   }
 
   function clearDecision() {
+    clearTimeout(pending);
     decisionRequest?.abort();
     decisionRequest = null;
     signature = '';
     used = false;
   }
 
-  function reset() {
+  function clearMelds() {
+    detectedMelds = null;
+    pendingMelds = '';
+  }
+
+  // This must run on the original /frame result before any kuikae result
+  // replaces it. A live reading needs two consecutive matching observations.
+  function readMelds(state, tiles, single = false) {
+    if (!enabled) return false;
+    let key = '';
+    const length = state.hand?.length;
+    const shortHand = state.status === 'waiting' ? [1, 4, 7, 10] : [2, 5, 8, 11];
+    if (['ready', 'complete', 'waiting'].includes(state.status) && shortHand.includes(length)
+        && Array.isArray(tiles) && tiles.length >= 3 && tiles.length <= 4 * Math.floor((14 - length) / 3)
+        && tiles.every(t => typeof t === 'string' && /^(?:[1-9][mps]|5[mps]r|[ESWNPFC])$/.test(t))) {
+      key = state.hand.join(',') + '|' + handKey(tiles);
+    }
+    const confirmed = Boolean(key && (single || key === pendingMelds));
+    pendingMelds = key;
+    if (confirmed !== Boolean(detectedMelds)) {
+      clearDecision();
+      detectedMelds = confirmed ? tiles : null;
+      notify();
+    }
+    return Boolean(key && !confirmed);
+  }
+
+  function reset(temporary = false) {
     frameRequest?.abort();
     frameRequest = null;
     clearDecision();
-    base = previous = context = null;
+    clearMelds();
+    base = previous = null;
+    if (!temporary) lockedHand = correctedHand = '';
+    if (!temporary || !manual) {
+      context = null;
+      manual = false;
+    }
     lastHand = '';
     sampledAt = -Infinity;
-    manual = false;
     nextRead = validUntil = 0;
     tableMs = null;
     note = '';
     notify();
   }
 
+  // Drop every automatic observation and pending request, but losing a frame
+  // cannot revoke riichi or undo an explicit correction for this same hand.
+  function obscured() {
+    reset(true);
+  }
+
+  function fallback() {
+    if (!base) return;
+    if (lockedHand && base.status === 'ready') {
+      publish({...base, status: 'checking', candidates: [], selfBlocked: true,
+        context_used: false, message: '本人立直状态待核对，暂停切牌建议。', note: ''});
+    } else publish(base);
+  }
+
   function handOnly() {
     clearDecision();
-    if (base) publish(base);
+    fallback();
   }
 
   async function rank() {
-    if (!base || !context) return;
-    const body = JSON.stringify({hand: base.hand, previous: previous || undefined, context});
+    const effective = combined();
+    if (!base || !effective) return;
+    const locked = effective.riichi?.[0];
+    if (locked) lockedHand = handKey(base.hand);
+    if (!locked && lockedHand && base.status === 'ready') {
+      // A missing marker on a later frame is not evidence that riichi ended.
+      context = null;
+      clearMelds();
+      note = '立直标记暂未确认，可手动校正。';
+      handOnly();
+      return;
+    }
+    const body = JSON.stringify({hand: base.hand, previous: previous || undefined, context: effective});
     if (signature === body) return;
     clearDecision();
     signature = body;
     const request = decisionRequest = new AbortController();
-    const locked = context.riichi?.[0];
-    let fallback;
     if (locked) {
       publish({...base, status: 'checking', candidates: [], message: '本人已立直，暂停常规舍牌建议。'});
     } else {
       // A slow optional request must not block hand-only advice. The base
       // recommendation already includes any current kuikae restrictions.
-      fallback = setTimeout(() => {
-        if (request === decisionRequest) publish(base);
+      pending = setTimeout(() => {
+        if (request === decisionRequest) fallback();
       }, 120);
     }
     try {
@@ -99,44 +167,59 @@ export function createTable({publish, onTable}) {
       used = Boolean(state.context_used);
       if (!used) {
         context = null;
-        manual = false;
+        clearMelds();
+        manual = manual && Boolean(lockedHand);
         signature = '';
         note = '桌况未通过核对，本次未计入。';
       }
-      publish({...state, added: base.added, ms: base.ms});
+      if (lockedHand && state.status === 'ready') fallback();
+      else publish({...state, added: base.added, ms: base.ms});
     } catch {
       if (request !== decisionRequest) return;
       context = null;
-      manual = false;
+      clearMelds();
+      manual = manual && Boolean(lockedHand);
       note = '桌况核对失败，已清除桌况。';
       handOnly();
     } finally {
-      clearTimeout(fallback);
-      if (request === decisionRequest) decisionRequest = null;
+      if (request === decisionRequest) {
+        clearTimeout(pending);
+        decisionRequest = null;
+      }
       notify();
     }
   }
 
-  function observe(state, prior) {
+  function observe(state, prior, confirmedWaiting = false) {
     if (state.status !== 'ready' && state.status !== 'complete') {
-      if (state.status === 'error') reset();
+      if (state.status === 'error') obscured();
+      if (confirmedWaiting) {
+        lockedHand = '';
+        if (manual) reset();
+      }
       if (base) {
         clearDecision();
         base = previous = null;
-        if (manual) {
-          manual = false;
-          context = null;
-          note = '';
-        }
         notify();
       }
       publish(state);
       return;
     }
+    const key = handKey(state.hand);
+    if (manual && correctedHand !== key) reset();
+    if (lockedHand !== key) lockedHand = '';
     base = state;
     previous = prior;
-    if (context) rank();
-    else publish(state);
+    if (combined()) rank();
+    else if (enabled && frameRequest && !lockedHand) {
+      // The hand and table are read concurrently. Allow a short time for the
+      // first table result before displaying an otherwise unrestricted move.
+      clearTimeout(pending);
+      const request = frameRequest;
+      pending = setTimeout(() => {
+        if (request === frameRequest && base === state) fallback();
+      }, 120);
+    } else fallback();
   }
 
   function enable(active, input = null) {
@@ -144,6 +227,9 @@ export function createTable({publish, onTable}) {
     frameRequest?.abort();
     frameRequest = null;
     manual = Boolean(input);
+    correctedHand = input ? handKey(base.hand) : '';
+    if (!active) lockedHand = '';
+    clearMelds();
     context = input;
     nextRead = validUntil = 0;
     tableMs = null;
@@ -170,6 +256,7 @@ export function createTable({publish, onTable}) {
       validUntil = 0;
       note = '桌况已过期，等待重新识别。';
       handOnly();
+      if (detectedMelds) rank();
       notify();
     }
     if (frameRequest || now < nextRead) return;
@@ -196,11 +283,11 @@ export function createTable({publish, onTable}) {
       if (request !== frameRequest) return;
       context = null;
       tableMs = null;
-      note = '本机桌面识别暂不可用，已清除桌况。';
+      note = '本机桌面识别暂不可用，已清除宝牌、牌河与立直标记。';
     }
     if (request !== frameRequest) return;
     frameRequest = null;
-    if (context) rank();
+    if (combined()) rank();
     else handOnly();
     notify();
   }
@@ -211,10 +298,10 @@ export function createTable({publish, onTable}) {
     // A changed recognition without a large pixel change must also invalidate
     // the previous table, even during the normal 1.2 second polling interval.
     const refresh = enabled && (Boolean(lastHand) || performance.now() - sampledAt > 300);
-    if (refresh) reset();
+    if (refresh) obscured();
     lastHand = key;
     return refresh;
   }
 
-  return {reset, observe, enable, apply, inspect, needsFrame};
+  return {reset, obscured, observe, enable, apply, inspect, needsFrame, readMelds};
 }

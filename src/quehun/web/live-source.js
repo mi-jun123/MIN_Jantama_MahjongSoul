@@ -259,7 +259,7 @@ export function createSource({canvas, onState, onTable = () => {}}) {
     }
   }
 
-  async function acceptLive(state, token, captured) {
+  async function acceptLive(state, melds, token, captured) {
     const now = performance.now();
     recheckAt = now + recheckPeriod;
     expiresAt = 0;
@@ -269,15 +269,11 @@ export function createSource({canvas, onState, onTable = () => {}}) {
       previous = '';
       clearHistory();
     }
-    if (state.status === 'checking') {
-      previous = '';
-      if (historyUntil) recheckAt = now + 200;
-      emit(state);
-      return;
-    }
     if (!['ready', 'complete', 'waiting'].includes(state.status)) {
+      table.readMelds(state);
       previous = '';
-      clearHistory();
+      if (state.status !== 'checking') clearHistory();
+      else if (historyUntil) recheckAt = now + 200;
       emit(state);
       return;
     }
@@ -287,16 +283,18 @@ export function createSource({canvas, onState, onTable = () => {}}) {
     }
     const confirmed = previous === key;
     previous = key;
-    if (!confirmed) recheckAt = 0;
+    const confirmingMelds = table.readMelds(state, melds);
+    if (!confirmed || confirmingMelds) recheckAt = 0;
     if (state.status === 'waiting') {
-      // Hide the prior discard on the first frame. Only the second identical
-      // observation can serve as a baseline for a draw or call.
-      clearHistory();
+      // Hide advice immediately, but one missed face cannot end kuikae.
+      // Only a second identical frame establishes the next turn.
+      waitingHand = null;
       if (confirmed) {
+        clearHistory();
         waitingHand = state.hand;
         historyUntil = now + 2 * recheckPeriod;
       }
-      emit(state);
+      emit(state, null, confirmed);
       return;
     }
     if (!confirmed) {
@@ -339,10 +337,14 @@ export function createSource({canvas, onState, onTable = () => {}}) {
       const data = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.94));
       if (token !== epoch || captured !== revision) return;
       if (!data) throw new Error();
-      const state = await call('frame', data, token);
-      if (!state || token !== epoch || captured !== revision) return;
-      if (stream) await acceptLive(state, token, captured);
-      else emit(state);
+      const response = await call('frame', data, token);
+      if (!response || token !== epoch || captured !== revision) return;
+      const {detected_melds: melds, ...state} = response;
+      if (stream) await acceptLive(state, melds, token, captured);
+      else {
+        table.readMelds(state, melds, true);
+        emit(state);
+      }
     } catch {
       if (token === epoch) {
         previous = '';
@@ -375,7 +377,7 @@ export function createSource({canvas, onState, onTable = () => {}}) {
       const stamp = video.getVideoPlaybackQuality?.().totalVideoFrames || video.currentTime;
       if (expiresAt && started >= expiresAt) {
         previous = '';
-        table.reset();
+        table.obscured();
         clearHistory();
         expiresAt = 0;
         emit({status: 'checking', message: '画面未更新，暂停建议。'});
@@ -384,7 +386,7 @@ export function createSource({canvas, onState, onTable = () => {}}) {
         if (track.muted || started - lastFrame > staleAfter) {
           if (baseline) {
             baseline = null;
-            table.reset();
+            table.obscured();
             clearHistory();
             revision++;
             sent = frame;
@@ -408,7 +410,7 @@ export function createSource({canvas, onState, onTable = () => {}}) {
       // confirmed hand. Any changed recognition still needs two matching frames.
       if (change === 'change') {
         revision++;
-        table.reset();
+        table.obscured();
         previous = '';
         expiresAt = 0;
         if (started >= retryAt) emit({status: 'checking', message: loading});
@@ -541,8 +543,10 @@ export function createSource({canvas, onState, onTable = () => {}}) {
 
   function setTable(enabled) {
     table.enable(enabled);
+    if (enabled && stream) recheckAt = 0;
     if (enabled && still && source === 'image') {
       table.inspect(still, contentBounds(still, still.width, still.height, probe));
+      analyze(epoch);
     }
   }
 

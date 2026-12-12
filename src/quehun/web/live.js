@@ -130,6 +130,7 @@ function render(state) {
   }
   let title = connecting && (sharing || source === 'image') ? '正在读取画面' : names[status];
   if (status === 'checking' && message?.includes('本人已立直')) title = '本人已立直';
+  if (state.selfBlocked) title = '请核对立直';
   showText('headline', editing ? '手动校正' : best ? '' : title || '等待手牌');
   const prompt = sharing ? '自动分析已暂停，确认后需手动恢复直播。' : '只录入手中的牌，不含已固定的面子。';
   const restriction = state.call_limits?.length
@@ -212,7 +213,7 @@ function encode(hand) {
 
 function canApplyTable() {
   return !editing && (['ready', 'complete'].includes(current.status) ||
-    (current.status === 'checking' && current.message?.includes('本人已立直')));
+    (current.status === 'checking' && (current.selfBlocked || current.message?.includes('本人已立直'))));
 }
 
 function renderTable(data) {
@@ -238,6 +239,7 @@ function renderTable(data) {
   showText('table-hint', note);
   get('table-privacy').hidden = manual;
   get('table-facts').hidden = !context;
+  showText('meld-count', context?.melds?.length ? `本人副露 ${context.melds.length} 张` : '');
   if (context) {
     const indicators = context.indicators || [];
     get('indicators').innerHTML = indicators.length
@@ -254,7 +256,9 @@ function renderTable(data) {
   if (!get('table-editor').hidden) {
     const valid = canApplyTable() && current.hand.join(',') === tableHand;
     get('apply-table').disabled = !valid;
-    if (!valid) showText('table-error', '当前手牌不可用或已变化，请重新打开校正。');
+    if (!valid) showText('table-error', current.status === 'waiting'
+      ? '等候中可查看桌况，轮到出牌时请重新打开校正。'
+      : '当前手牌不可用或已变化，请重新打开校正。');
   }
 }
 
