@@ -95,7 +95,7 @@ def _read_row(image, boxes, names) -> Reading:
     # smaller or separated by several tile widths, with a different pitch.
     for i in range(1, len(row)):
         if center(row[i]) - center(row[i - 1]) > 1.85 * step:
-            if i in (2, 5, 8, 11) and all(
+            if i in (1, 2, 4, 5, 7, 8, 10, 11) and all(
                 height(b) < 0.88 * median(height(x) for x in row[:i]) for b in row[i:]
             ):
                 row = row[:i]

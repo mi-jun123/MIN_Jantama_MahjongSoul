@@ -82,7 +82,11 @@ def main():
         try:
             with np.load(destination, allow_pickle=False) as existing:
                 for name, vector in zip(existing["names"], existing["vectors"], strict=True):
-                    if name in ("standard", "feline") and vector.shape == (37, 451):
+                    if (
+                        name in ("standard", "feline")
+                        and vector.shape == (37, 451)
+                        and np.isfinite(vector).all()
+                    ):
                         profiles[str(name)] = vector
         except (OSError, KeyError, ValueError):
             profiles.clear()

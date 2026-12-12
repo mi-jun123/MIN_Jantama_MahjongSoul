@@ -35,7 +35,7 @@ def references():
     try:
         with np.load(model_dir() / FEATURE_FILE, allow_pickle=False) as archive:
             vectors = archive["vectors"]
-            if vectors.shape[1:] == (len(LABELS), 451) and np.isfinite(vectors).all():
+            if vectors.shape[1:] == (len(LABELS), 451) and len(vectors) and np.isfinite(vectors).all():
                 return vectors
     except (OSError, ValueError, KeyError):
         pass
@@ -49,23 +49,39 @@ def _runs(active):
     )
 
 
-def row_boxes(image):
-    # The vertical separators are much darker than the interior of any tile.
-    raster = np.asarray(image)
-    face = (raster[:, :, 0] > 163) & (raster[:, :, 1] > 157) & (raster[:, :, 2] > 153)
-    votes = np.count_nonzero(face, axis=1)
-    bands = _runs(votes > max(40, votes.max() * 0.28))
-    if not bands:
-        return []
-    y, bottom = max(bands, key=lambda band: band[1] - band[0])
+def _bands(votes):
+    # On shorter hands, a few rows of dense ink can split the upright
+    # faces into two bands. Join narrow dips *inside* the row, never a
+    # completely dark separator or a gap between different rows of tiles.
+    peak = votes.max()
+    bands = []
+    for start, end in _runs(votes > max(16, peak * 0.28)):
+        if bands:
+            y, edge = bands[-1]
+            if start - edge <= (edge - y) * 0.09 and votes[edge:start].min() > peak * 0.08:
+                bands[-1] = y, end
+                continue
+        bands.append((start, end))
+    return sorted(bands, key=lambda span: span[1] - span[0], reverse=True)
+
+
+def _boxes(face, y, bottom):
     height = bottom - y
-    if height < 28 or y < 1 or bottom >= image.height:
+    if height < 28 or y < 1 or bottom >= face.shape[0]:
         return []
+
+    def has_body(left, right):
+        # Even a face raised by a third still covers the middle of the band.
+        # A bright patch of felt above a missing slot has no lower body.
+        return face[y + height // 2 : bottom, left:right].mean() > 0.035
+
     counts = face[y:bottom].sum(axis=0)
     boxes = []
     for left, right in _runs(counts > 0.07 * height):
         width = right - left
         if width < 0.55 * height or counts[left:right].mean() < 0.27 * height:
+            continue
+        if not has_body(left, right):
             continue
         if width <= 0.74 * height:
             boxes.append((left, y, right, bottom))
@@ -92,14 +108,20 @@ def row_boxes(image):
                 if (
                     face[y - dy : y, left:right].mean() < 0.43
                     or raised[left:right].mean() < 0.48 * height
+                    or not has_body(left, right)
                 ):
                     continue
                 # Keep the baseline here. The classifier compares several
                 # offsets, including intermediate frames during a hover.
                 boxes.append((left, y, right, bottom))
         boxes.sort()
-    if len(boxes) not in (7, 8, 10, 11, 13, 14):
+    if len(boxes) not in (1, 2, 4, 5, 7, 8, 10, 11, 13, 14):
         return []
+    if len(boxes) <= 5:
+        # Short open hands must still occupy the normal upright area. A
+        # right-aligned open set is never a one- or two-tile concealed row.
+        if boxes[0][0] >= face.shape[1] * 0.30 or bottom < face.shape[0] * 0.65:
+            return []
     width = sorted(right - left for left, _, right, _ in boxes)[len(boxes) // 2]
     for i, (left, _, right, _) in enumerate(boxes):
         if not 0.90 * width < right - left < 1.10 * width:
@@ -109,6 +131,23 @@ def row_boxes(image):
             if gap > (0.62 if i == len(boxes) - 1 else 0.18):
                 return []
     return boxes
+
+
+def row_boxes(image):
+    # Upright hand on the left, shorter sideways calls on the right. The
+    # open sets can outvote a short hand, so retry with a left-side anchor.
+    raster = np.asarray(image)
+    face = (raster[:, :, 0] > 163) & (raster[:, :, 1] > 157) & (raster[:, :, 2] > 153)
+    tried = set()
+    for end in (image.width, round(image.width * 0.52), round(image.width * 0.28)):
+        for bounds in _bands(np.count_nonzero(face[:, :end], axis=1)):
+            if bounds in tried:
+                continue
+            tried.add(bounds)
+            boxes = _boxes(face, *bounds)
+            if boxes:
+                return boxes
+    return []
 
 
 def _position_features(image, boxes):
