@@ -8,6 +8,8 @@ pytestmark = pytest.mark.browser
 
 HAND = "1m 2m 3m 4p 5pr 5p 6s 7s 8s E E W N C".split()
 COMPACT = "123m405p678s11347z"
+BEFORE_CHI = "1m 3m 6m 8m 9m 3p 4p 5p 6p 6s 8s F F".split()
+AFTER_CHI = "1m 3m 6m 8m 9m 3p 6p 6s 8s F F".split()
 
 # Only the camera and recognition boundary are simulated. Frames go through the
 # real browser crop, JPEG encoding, stability gate, controls and rendering.
@@ -18,6 +20,7 @@ frame.height = 540;
 const c = frame.getContext('2d');
 const mock = window.capture = {
     lift: 0, count: 14, calls: 0, frozen: false, fail: false, hold: 0, states: [],
+    decisions: [], shown: [],
 };
 function draw() {
     if (mock.frozen) return;
@@ -39,6 +42,7 @@ draw();
 mock.png = () => frame.toDataURL().split(',')[1];
 navigator.mediaDevices.getDisplayMedia = async options => {
     if (options.audio || options.video.displaySurface !== 'browser') throw Error('Capture scope');
+    draw();
     const stream = frame.captureStream(12);
     mock.track = stream.getVideoTracks()[0];
     setInterval(draw, 83);
@@ -46,9 +50,16 @@ navigator.mediaDevices.getDisplayMedia = async options => {
 };
 const real = window.fetch.bind(window);
 window.fetch = async (url, options) => {
+    if (url === '/api/live/hand' && JSON.parse(options.body).previous) {
+        mock.decisions.push(JSON.parse(options.body));
+        const response = await real(url, options);
+        if (mock.delayDecision) await new Promise(resolve => {mock.releaseDecision = resolve});
+        return response;
+    }
     if (url !== '/api/live/frame') return real(url, options);
     if (options.body.type !== 'image/jpeg') throw Error('Expected an encoded crop');
-    const result = mock.count === 13 ? mock.waiting : mock.replace ? mock.other : mock.ready;
+    const result = mock.timeline?.[mock.count] ??
+        (mock.count === 13 ? mock.waiting : mock.replace ? mock.other : mock.ready);
     if (++mock.calls === mock.hold) await new Promise(resolve => {mock.release = resolve});
     if (mock.fail) throw new TypeError('Local service offline');
     return Response.json(result);
@@ -158,6 +169,7 @@ def test_confirm_two_frames_hover_then_withdraw_and_resume(sidebar):
     assert page.locator("#answer").is_hidden()
     page.evaluate("capture.release()")
     status(page, "ready")
+    assert "新增" not in page.locator("#stats").inner_text()
     page.evaluate("""() => {
         const panel = document.querySelector('#live-panel');
         new MutationObserver(() => capture.states.push(panel.dataset.status))
@@ -209,6 +221,127 @@ def test_confirm_two_frames_hover_then_withdraw_and_resume(sidebar):
     assert page.evaluate("capture.track.readyState") == "ended"
     assert page.locator("#hand button").count() == 0
     assert page.locator("#preview").is_hidden()
+
+
+def test_extra_tile_uses_the_difference_even_after_sorting_and_forgets_after_pause(sidebar):
+    page = sidebar
+    # The 14th tile is red dragon. The actual extra tile is a red five,
+    # sorted between existing tiles. Keep the normal five separate.
+    page.evaluate("""() => {
+        capture.waiting.hand = capture.ready.hand.filter(tile => tile !== '5pr');
+        capture.count = 13;
+    }""")
+    page.locator("#share").click()
+    status(page, "waiting")
+    page.wait_for_function("capture.calls >= 2")
+    page.evaluate("capture.count = 14")
+    status(page, "ready")
+    assert "新增赤五筒" in page.locator("#stats").inner_text()
+    page.evaluate("capture.lift = 14")
+    page.wait_for_function("capture.calls >= 5")
+    assert "新增赤五筒" in page.locator("#stats").inner_text()
+    page.locator("#edit").click()
+    page.locator("#cancel-edit").click()
+    status(page, "ready")
+    assert "新增" not in page.locator("#stats").inner_text()
+    change_to_waiting(page, 13)
+    # Make the new 14 tiles disagree with the previous 13 in two places.
+    page.evaluate("capture.ready.hand[1] = '9p'; capture.count = 14")
+    status(page, "ready")
+    assert "新增" not in page.locator("#stats").inner_text()
+    page.locator("#stop").click()
+
+
+def change_to_waiting(page, count):
+    before = page.evaluate("capture.calls")
+    page.evaluate("n => capture.count = n", count)
+    status(page, "waiting")
+    page.wait_for_function("n => capture.calls >= n + 2", arg=before)
+
+
+def start_call_scene(page, base_url, *, hold_second=False):
+    # A 3p chi consumes 4p, 5p. Both unrestricted top discards (3p and 6p)
+    # must be suppressed until the following turn.
+    timeline = {}
+    after_discard = [tile for tile in AFTER_CHI if tile != "9m"]
+    for hand in (BEFORE_CHI, AFTER_CHI, after_discard):
+        result = page.request.post(base_url + "api/live/hand", data={"hand": hand})
+        assert result.ok
+        timeline[str(len(hand))] = result.json()
+    timeline["12"] = {"status": "checking", "message": "动画中"}
+    page.evaluate(
+        """([timeline, hold]) => {
+        capture.timeline = timeline;
+        capture.count = 13;
+        capture.hold = hold ? 2 : 0;
+        capture.delayDecision = true;
+        const best = document.querySelector('#best');
+        new MutationObserver(() => capture.shown.push(best.textContent))
+          .observe(best, {childList:true});
+    }""",
+        [timeline, hold_second],
+    )
+    page.locator("#share").click()
+    status(page, "waiting")
+    page.wait_for_function("capture.calls >= 2")
+
+
+def test_chi_guard_through_animation_hover_recheck_and_next_draw(sidebar, base_url):
+    page = sidebar
+    start_call_scene(page, base_url)
+    page.evaluate("capture.count = 12")
+    page.wait_for_function("document.querySelector('#message').textContent === '动画中'")
+    page.evaluate("capture.count = 11")
+    page.wait_for_function("!!capture.releaseDecision")
+    assert page.locator("#answer").is_hidden()
+    page.evaluate("capture.releaseDecision()")
+    status(page, "ready")
+    assert page.locator("#best").inner_text() == "建议打 九万"
+    assert "三筒、六筒" in page.locator("#message").inner_text()
+    assert "新增" not in page.locator("#stats").inner_text()
+    before = page.evaluate("capture.calls")
+    page.evaluate("capture.lift = 12")
+    page.wait_for_function("n => capture.calls >= n + 2", arg=before)
+    assert page.evaluate("capture.decisions") == [{"previous": BEFORE_CHI, "hand": AFTER_CHI}]
+    assert set(page.evaluate("capture.shown")) == {"建议打 九万"}
+    assert not {"三筒", "六筒"}.intersection(page.locator("#alternatives b").all_inner_texts())
+    change_to_waiting(page, 10)
+    assert page.locator("#answer").is_hidden()
+    page.evaluate("capture.count = 11")
+    status(page, "ready")
+    assert "新增九万" in page.locator("#stats").inner_text()
+    assert "未核对食替" in page.locator("#note").inner_text()
+    assert page.locator("#best").inner_text() == "建议打 三筒"
+
+
+def test_late_call_reply_does_not_leak_into_next_turn(sidebar, base_url):
+    page = sidebar
+    start_call_scene(page, base_url)
+    page.evaluate("capture.count = 11")
+    page.wait_for_function("!!capture.releaseDecision")
+    page.evaluate("capture.count = 10")
+    page.wait_for_function("""() => {
+        const c = document.querySelector('#preview');
+        return c.getContext('2d').getImageData(620, c.height - 18, 1, 1).data[0] < 50;
+    }""")
+    page.evaluate("capture.releaseDecision()")
+    status(page, "waiting")
+    assert not page.evaluate("capture.shown")
+    assert page.locator("#hand button").count() == 10
+
+
+def test_one_waiting_frame_is_not_a_trusted_call_baseline(sidebar, base_url):
+    page = sidebar
+    start_call_scene(page, base_url, hold_second=True)
+    page.evaluate("capture.count = 11")
+    page.wait_for_function("""() => {
+        const c = document.querySelector('#preview');
+        return c.getContext('2d').getImageData(728, c.height - 18, 1, 1).data[0] < 50;
+    }""")
+    page.evaluate("capture.release()")
+    status(page, "ready")
+    assert not page.evaluate("capture.decisions")
+    assert "未核对食替" in page.locator("#note").inner_text()
 
 
 def test_stale_response_freeze_and_network_recovery(sidebar):

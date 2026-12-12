@@ -117,7 +117,8 @@ function render(state) {
       get('best-tile').innerHTML = tile(best.tile);
     }
     showText('best', '建议打 ' + tileName(best.tile));
-    showText('stats', `从左数第 ${best.index + 1} 张`);
+    const delta = live && state.added ? ` · 新增${tileName(state.added)}` : '';
+    showText('stats', `从左数第 ${best.index + 1} 张${delta}`);
   } else {
     get('best-tile').replaceChildren();
     delete get('best-tile').dataset.code;
@@ -127,11 +128,13 @@ function render(state) {
   const title = connecting && (sharing || source === 'image') ? '正在读取画面' : names[status];
   showText('headline', editing ? '手动校正' : best ? '' : title || '等待手牌');
   const prompt = sharing ? '自动分析已暂停，确认后需手动恢复直播。' : '只录入手中的牌，不含已固定的面子。';
-  const paused = sharing && manual ? '自动分析已暂停。' : '';
+  const restriction = state.call_limits?.length
+    ? '食替禁打 ' + state.call_limits.map(tileName).join('、') : '';
+  const alert = sharing && manual ? '自动分析已暂停。' : restriction;
   const hint = message || (status === 'idle' ? intro : '');
-  showText('message', editing ? prompt : best ? paused : hint);
+  showText('message', editing ? prompt : best ? alert : hint);
   showText('reason', best && best.reason);
-  showText('note', !editing && status !== 'complete' && note);
+  showText('note', !editing && (status !== 'complete' || note?.includes('食替')) && note);
   renderChoices(best ? candidates : []);
   if (!editing) showHand(hand, best ? best.index : -1);
 

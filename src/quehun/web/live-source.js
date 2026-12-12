@@ -109,6 +109,20 @@ function contentBounds(frame, w, h, probe) {
   return [0, 0, w, h, false];
 }
 
+// An extra tile is a visual observation. It is never proof of the particular
+// game event that produced it. Compare multisets so red fives and duplicate
+// tiles survive re-sorting. Do not assume that the rightmost tile was drawn.
+function addedTile(before, after) {
+  if (!before || after.length !== before.length + 1) return null;
+  const remaining = [...after];
+  for (const tile of before) {
+    const index = remaining.indexOf(tile);
+    if (index < 0) return null;
+    remaining.splice(index, 1);
+  }
+  return remaining[0];
+}
+
 export function createSource({canvas, onState}) {
   const video = document.createElement('video');
   video.muted = true;
@@ -125,6 +139,15 @@ export function createSource({canvas, onState}) {
   let top = 0.72, bottom = 1, source = 'idle', lastTime = -1, lastFrame = 0;
   let baseline = null, revision = 0, frame = 0, sent = 0, busy = false;
   let recheckAt = 0, expiresAt = 0, retryAt = 0;
+  let waitingHand = null, decisionHand = '', extra = null, callResult = null;
+  let historyUntil = 0;
+  function clearHistory() {
+    waitingHand = null;
+    decisionHand = '';
+    extra = null;
+    callResult = null;
+    historyUntil = 0;
+  }
   let lastKey = '';
   const emit = update => {
     const state = {...initial, source, sharing: !!stream, ...update};
@@ -143,6 +166,7 @@ export function createSource({canvas, onState}) {
 
   function invalidate() {
     epoch++;
+    clearHistory();
     cancelSample();
     controller?.abort();
     baseline = null;
@@ -193,6 +217,7 @@ export function createSource({canvas, onState}) {
 
   async function call(kind, body, token, hand = []) {
     if (token !== epoch) return null;
+    const captured = revision;
     const abort = new AbortController();
     controller = abort;
     const deadline = setTimeout(() => abort.abort(), 4200);
@@ -201,15 +226,16 @@ export function createSource({canvas, onState}) {
         method: 'POST', body, signal: abort.signal, cache: 'no-store', credentials: 'omit',
         headers: {'Content-Type': kind === 'hand' ? 'application/json' : body.type},
       });
-      if (token !== epoch) return null;
+      if (token !== epoch || captured !== revision) return null;
       const result = await response.json();
       if (!response.ok) {
         throw new Error(typeof result.detail === 'string' ? result.detail : '请检查手牌张数与牌名。');
       }
       return result;
     } catch (error) {
-      if (token === epoch) {
+      if (token === epoch && captured === revision) {
         previous = '';
+        clearHistory();
         retryAt = performance.now() + 900;
         expiresAt = 0;
         const message = error instanceof TypeError || error.name === 'AbortError'
@@ -221,6 +247,70 @@ export function createSource({canvas, onState}) {
       clearTimeout(deadline);
       if (controller === abort) controller = null;
     }
+  }
+
+  async function acceptLive(state, token, captured) {
+    const now = performance.now();
+    recheckAt = now + recheckPeriod;
+    expiresAt = 0;
+    // A short animation may briefly hide the hand. Keep the last trusted
+    // observation through one missed recheck, never through an extended gap.
+    if (historyUntil && now >= historyUntil) {
+      previous = '';
+      clearHistory();
+    }
+    if (state.status === 'checking') {
+      previous = '';
+      if (historyUntil) recheckAt = now + 200;
+      emit(state);
+      return;
+    }
+    if (!['ready', 'complete', 'waiting'].includes(state.status)) {
+      previous = '';
+      clearHistory();
+      emit(state);
+      return;
+    }
+    const key = state.hand.join(',');
+    const confirmed = previous === key;
+    previous = key;
+    if (!confirmed) recheckAt = 0;
+    if (state.status === 'waiting') {
+      // Hide the prior discard on the first frame. Only the second identical
+      // observation can serve as a baseline for a draw or call.
+      clearHistory();
+      if (confirmed) {
+        waitingHand = state.hand;
+        historyUntil = now + 2 * recheckPeriod;
+      }
+      emit(state);
+      return;
+    }
+    if (!confirmed) {
+      emit({status: 'checking', hand: state.hand, message: '手牌有变化，正在核对下一帧…'});
+      return;
+    }
+    if (decisionHand !== key) {
+      const before = waitingHand;
+      callResult = null;
+      if (before && before.length === state.hand.length + 2) {
+        // Never paint the unrestricted /frame result while kuikae is being
+        // checked. A stale response must not establish the new decision.
+        const body = JSON.stringify({hand: state.hand, previous: before});
+        const checked = await call('hand', body, token, state.hand);
+        if (!checked || token !== epoch || captured !== revision) return;
+        callResult = checked;
+      }
+      extra = addedTile(before, state.hand);
+      waitingHand = null;
+      decisionHand = key;
+    }
+    // Repeated reads of the same ordered hand (including a hover) must reuse
+    // the restricted candidate list until the next turn or source reset.
+    const result = callResult || state;
+    historyUntil = performance.now() + 2 * recheckPeriod;
+    expiresAt = performance.now() + staleAfter;
+    emit({...result, added: extra, ms: state.ms});
   }
 
   // Keep only one request in flight. The canvas always contains the newest frame.
@@ -236,27 +326,12 @@ export function createSource({canvas, onState}) {
       if (!data) throw new Error();
       const state = await call('frame', data, token);
       if (!state || token !== epoch || captured !== revision) return;
-      if (stream) {
-        recheckAt = performance.now() + recheckPeriod;
-        expiresAt = 0;
-        if (state.status === 'ready' || state.status === 'complete') {
-          const key = state.hand.join(',');
-          const confirmed = previous === key;
-          previous = key;
-          if (!confirmed) {
-            recheckAt = 0;
-            emit({status: 'checking', hand: state.hand, message: '手牌有变化，正在核对下一帧…'});
-            return;
-          }
-          expiresAt = performance.now() + staleAfter;
-        } else {
-          previous = '';
-        }
-      }
-      emit(state);
+      if (stream) await acceptLive(state, token, captured);
+      else emit(state);
     } catch {
       if (token === epoch) {
         previous = '';
+        clearHistory();
         expiresAt = 0;
         retryAt = performance.now() + 900;
         emit({status: 'error', message: '无法读取当前画面，请检查标签页或更换截图。'});
@@ -285,6 +360,7 @@ export function createSource({canvas, onState}) {
       const stamp = video.getVideoPlaybackQuality?.().totalVideoFrames || video.currentTime;
       if (expiresAt && started >= expiresAt) {
         previous = '';
+        clearHistory();
         expiresAt = 0;
         emit({status: 'checking', message: '画面未更新，暂停建议。'});
       }
@@ -292,6 +368,7 @@ export function createSource({canvas, onState}) {
         if (track.muted || started - lastFrame > staleAfter) {
           if (baseline) {
             baseline = null;
+            clearHistory();
             revision++;
             sent = frame;
             previous = '';
@@ -321,6 +398,7 @@ export function createSource({canvas, onState}) {
       analyze(token);
     } catch {
       previous = '';
+      clearHistory();
       revision++;
       sent = frame;
       emit({status: 'error', message: '无法读取共享画面，请检查标签页。'});
