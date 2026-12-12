@@ -40,6 +40,51 @@ def _inventory(hand: list[str], visible: list[str]) -> tuple[list[int], dict[int
     return ids[: len(hand)], unseen
 
 
+def validate_waiting_hand(hand: list[str]) -> None:
+    """An overcount must not become the baseline for the next call."""
+    _validate(hand, "手牌")
+    if len(hand) not in (1, 4, 7, 10, 13):
+        raise ValueError("等待摸牌时手牌应有 13、10、7、4 或 1 张")
+    _inventory(hand, [])
+
+
+def _infer_call(
+    hand: list[str], previous: list[str] | None, visible: list[str]
+) -> tuple[list[int], dict[int, list[int]], str] | None:
+    """Deduce kuikae from two removed tiles. Never guess a two-sided call."""
+    if not isinstance(previous, list) or len(previous) != len(hand) + 2 or len(previous) > 13:
+        return None
+    try:
+        _validate(previous, "上次手牌")
+        # The previous hand already includes the consumed pair, red fives intact.
+        _, unseen = _inventory(previous, visible)
+    except ValueError:
+        return None
+    removed = list((Counter(previous) - Counter(hand)).elements())
+    if len(removed) != 2:  # Any newly appearing face makes this transition ambiguous.
+        return None
+    left, right = sorted(KINDS[name[:2]] for name in removed)
+    if left == right:
+        blocked = [left]
+        action = "碰"
+    elif right < 27 and left // 9 == right // 9 and right - left in (1, 2):
+        action = "吃"
+        if right - left == 2:
+            blocked = [left + 1]
+        else:
+            # Both possible ends are forbidden regardless of which one was called.
+            blocked = [k for k in (left - 1, right + 1) if k // 9 == left // 9]
+    else:
+        return None
+    if not any(unseen[k] for k in blocked):
+        return None  # No physical copy was available to call.
+    if len(blocked) == 1:
+        # One less unseen copy, with no claim about the called five's colour.
+        unseen[blocked[0]].pop()
+    names = "、".join(tile_name(_FACES[k]) for k in blocked)
+    return blocked, unseen, f"推断刚{action}牌，食替禁打{names}。"
+
+
 def _retention(kind: int, own: Counter[int]) -> tuple:
     """On an efficiency tie, keep connected and central tiles."""
     honor = kind >= 27
@@ -55,10 +100,13 @@ def analyze_hand(
     visible: list[str] | None = None,
     dora: list[str] | None = None,
     safe: list[str] | None = None,
+    previous: list[str] | None = None,
 ) -> dict:
     """Rank discards from the concealed tiles in screen order.
 
     Include exposed sets, indicators and discards once each in visible.
+    If previous is the stable waiting hand immediately before a call, omit
+    that latest meld from visible. Its known tiles are counted automatically.
     Actual dora faces and confirmed genbutsu are labels, not extra copies.
     Improvement counts combine ordinary and red fives under the ordinary face.
     """
@@ -71,11 +119,24 @@ def analyze_hand(
     ids, unseen = _inventory(hand, visible or [])
     bonuses = Counter(KINDS[t[:2]] for t in dora or [])
     genbutsu = {KINDS[t[:2]] for t in safe or []}
-    if calculate_shanten(ids) == -1:
+    inferred = _infer_call(hand, previous, visible or [])
+    blocked = []
+    context = ""
+    if inferred:
+        blocked, unseen, context = inferred
+    elif previous is not None:
+        context = "前后手牌不符，未核对食替。"
+    elif len(hand) < 14:
+        context = "未核对食替。"
+    limits = [_FACES[k] for k in blocked]
+    # A chi or pon is followed by a compulsory discard, even when those
+    # remaining tiles happen to form a complete shape.
+    if not inferred and calculate_shanten(ids) == -1:
         return {
             "status": "complete",
             "candidates": [],
-            "note": "已成和牌形，请按实际役种和桌面提示确认能否和牌。",
+            "call_limits": [],
+            "note": context + "已成和牌形，请按实际役种和桌面提示确认能否和牌。",
         }
 
     own = Counter(t // 4 for t in ids)
@@ -84,6 +145,9 @@ def analyze_hand(
     slots = {name: i for i, name in enumerate(hand)}
     candidates = []
     for name, i in slots.items():
+        kind = ids[i] // 4
+        if kind in blocked:
+            continue
         after = ids[:i] + ids[i + 1 :]
         shanten = calculate_shanten(after)
         improvements = [
@@ -98,7 +162,6 @@ def analyze_hand(
             if ukeire
             else f"{stage}，直接进张均已见到。"
         )
-        kind = ids[i] // 4
         if kind in genbutsu:
             reason += "已标记为现物。"
         if bonuses[kind] or name.endswith("r"):
@@ -114,8 +177,12 @@ def analyze_hand(
             )
         )
 
+    if not candidates:
+        return {"status": "checking", "candidates": [], "call_limits": limits, "note": context}
     # Match the local rule policy's conservative fallback for distant hands.
-    defend = min(c["shanten"] for c in candidates) >= 2 and bool(genbutsu.intersection(own))
+    defend = min(c["shanten"] for c in candidates) >= 2 and bool(
+        genbutsu.intersection(own) - set(blocked)
+    )
 
     def order(c: dict) -> tuple:
         kind = ids[c["index"]] // 4
@@ -130,10 +197,15 @@ def analyze_hand(
             kind,
         )
 
-    note = "进张以未见张数为上限，未判断役种、振听或舍牌限制。"
+    note = context + "进张以未见张数为上限，未判断役种或振听。"
     if len(hand) < 14:
         note += f"按 {(14 - len(hand)) // 3} 组固定面子计算，仅扣除已录入的牌。"
     if defend:
         note += "距离听牌较远，优先打现物。"
     note += "现物仅针对对应立直家。" if genbutsu else "未评估放铳风险。"
-    return {"status": "ready", "candidates": sorted(candidates, key=order)[:3], "note": note}
+    return {
+        "status": "ready",
+        "candidates": sorted(candidates, key=order)[:3],
+        "call_limits": limits,
+        "note": note,
+    }

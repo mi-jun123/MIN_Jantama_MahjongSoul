@@ -86,3 +86,14 @@ def test_frame_returns_same_result_as_manual_without_game_session(monkeypatch, c
     assert panel.pop("ms") >= 0
     manual.pop("ms")
     assert panel == manual and "id" not in panel and "image" not in panel
+
+
+def test_previous_hand_only_applies_to_this_request(client):
+    current = "1m 3m 6m 8m 9m 3p 6p 6s 8s F F".split()
+    result = client.post("/api/live/hand", json={"hand": current, "previous": [*current, "4p", "5p"]})
+    assert result.status_code == 200
+    assert result.json()["call_limits"] == ["3p", "6p"]
+    assert result.json()["candidates"][0]["tile"] == "9m"
+    fresh = client.post("/api/live/hand", json={"hand": current}).json()
+    assert fresh["call_limits"] == []
+    assert fresh["candidates"][0]["tile"] == "3p"
