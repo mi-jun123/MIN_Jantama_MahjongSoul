@@ -97,3 +97,28 @@ def test_previous_hand_only_applies_to_this_request(client):
     fresh = client.post("/api/live/hand", json={"hand": current}).json()
     assert fresh["call_limits"] == []
     assert fresh["candidates"][0]["tile"] == "3p"
+
+
+def test_melds_are_observations_until_explicitly_counted(client, monkeypatch):
+    hand = "1m 2m 3m 9m 2p 3p 4p 3s 4s 5s E".split()
+    observed = ["9m"] * 3
+    monkeypatch.setattr(live, "recognize", lambda _: Reading(hand, detected_melds=observed))
+    raw = client.post(
+        "/api/live/frame", content=b"picture", headers={"Content-Type": "image/jpeg"}
+    ).json()
+    assert raw["detected_melds"] == observed and not raw["context_used"]
+    assert raw["hand"] == hand and raw["candidates"][0]["tile"] == "E"
+    with_meld = client.post(
+        "/api/live/hand", json={"hand": hand, "context": {"melds": raw["detected_melds"]}}
+    ).json()
+    assert with_meld["context_used"] and with_meld["candidates"][0]["tile"] == "9m"
+    assert "detected_melds" not in with_meld
+
+
+@pytest.mark.parametrize("bad", [["N", "N", "E"], ["?"], ["N"] * 3, ["C"] * 3 + ["F"] * 3])
+def test_inconsistent_melds_are_dropped_without_polluting_waiting_hand(bad):
+    hand = "1m 3m 4m 5m 7m 1p 4p 3s N N".split()
+    reply = live.evaluate(Reading(hand, detected_melds=bad), perf_counter())
+    assert reply["status"] == "waiting"
+    assert reply["hand"] == hand and "detected_melds" not in reply
+    assert not reply["candidates"]

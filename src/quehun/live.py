@@ -7,7 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from starlette.concurrency import run_in_threadpool
 
 from .context import TableContext
-from .hand import analyze_hand, validate_waiting_hand
+from .hand import analyze_hand, validate_observation, validate_waiting_hand
 from .vision import MAX_BYTES, Reading, VisionUnavailable, recognize
 
 router = APIRouter(prefix="/api/live")
@@ -16,7 +16,7 @@ router = APIRouter(prefix="/api/live")
 class Hand(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid")
     hand: list[str] = Field(min_length=1, max_length=14)
-    previous: list[str] | None = None
+    previous: list[str] | None = Field(default=None, max_length=14)
     context: TableContext | None = None
 
 
@@ -54,6 +54,16 @@ def evaluate(
                 }[reply["status"]]
         except ValueError as exc:
             reply.update(status="checking", message=str(exc))
+    if reading.detected_melds and reply["status"] != "checking":
+        # A bad meld reading must never invalidate an otherwise sound hand.
+        # The browser chooses whether to include it in a subsequent decision.
+        try:
+            melds = reading.detected_melds
+            validate_observation(hand, TableContext(melds=melds))
+        except ValueError:
+            pass
+        else:
+            reply["detected_melds"] = melds
     reply["ms"] = round((perf_counter() - started) * 1000, 1)
     return reply
 

@@ -1,4 +1,4 @@
-"""Hand-only four-player tile efficiency. No table state or live-wall assumptions."""
+"""Four-player discard ranking using the hand and optional public observations."""
 
 from collections import Counter
 
@@ -112,6 +112,11 @@ def _context_inventory(
             raise ValueError("桌面牌与刚吃碰的牌冲突")
         unseen = inferred[1]
     return unseen
+
+
+def validate_observation(hand: list[str], table: TableContext) -> None:
+    """Check an independent observation against an already validated hand."""
+    _context_inventory(hand, [], None, [], table)
 
 
 def _discarded_wait(after: list[int], river: set[int]) -> bool:

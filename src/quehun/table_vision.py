@@ -4,6 +4,7 @@ from io import BytesIO
 from time import perf_counter
 
 from .context import TableContext
+from .hand import validate_observation
 from .vision import MAX_BYTES, VisionUnavailable
 
 
@@ -15,7 +16,6 @@ def inspect_table(data: bytes) -> dict:
         from PIL import Image
 
         from .faces import references
-        from .hand import _inventory
         from .indicators import read_indicators
         from .riichi_marks import read_riichi_marks
         from .rivers import read_rivers
@@ -44,7 +44,7 @@ def inspect_table(data: bytes) -> dict:
     )
     note = "只计入认出的河牌，立直请核对。"
     try:
-        _inventory([], context.visible)
+        validate_observation([], context)
     except ValueError:
         context.rivers = [[], [], [], []]
         context.riichi = marks

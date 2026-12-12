@@ -4,7 +4,7 @@ Only the browser-selected hand band reaches this module. No screen grabbing,
 client connection or persistent image cache is needed.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import lru_cache
 from hashlib import sha256
 from io import BytesIO
@@ -19,6 +19,7 @@ HONORS = {"tou": "E", "nan": "S", "sha": "W", "pe": "N", "haku": "P", "hatsu": "
 class Reading:
     tiles: list[str]
     issue: str = ""
+    detected_melds: list[str] = field(default_factory=list)
 
 
 class VisionUnavailable(Exception):
@@ -140,10 +141,19 @@ def recognize(data: bytes) -> Reading:
     from .faces import fast_read
 
     if tiles := fast_read(image):
-        return Reading(tiles)
+        reading = Reading(tiles)
+    else:
+        session = _session()
+        resized, padding = preprocess_image(image)
+        raw = session.run(["output0"], {"images": create_input_tensor(resized)})[0][0]
+        boxes = postprocess(raw, padding, len(CLASS_NAMES), conf_threshold=0.36)
+        reading = _read_row(image, boxes, CLASS_NAMES)
+    # Fixed sets, if visible, are separate evidence. Never append them to
+    # the ordered upright tiles or apply them to an unconfirmed frame.
+    if not reading.issue and len(reading.tiles) in (1, 2, 4, 5, 7, 8, 10, 11):
+        from .melds import read_melds
 
-    session = _session()
-    resized, padding = preprocess_image(image)
-    raw = session.run(["output0"], {"images": create_input_tensor(resized)})[0][0]
-    boxes = postprocess(raw, padding, len(CLASS_NAMES), conf_threshold=0.36)
-    return _read_row(image, boxes, CLASS_NAMES)
+        melds = read_melds(image, len(reading.tiles))
+        if melds:
+            return Reading(reading.tiles, detected_melds=melds)
+    return reading
