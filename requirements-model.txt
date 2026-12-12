@@ -1,0 +1,4 @@
+# Optional local CPU inference for the four-player Mortal v3 checkpoint.
+mjai==0.2.1
+numpy==2.4.6
+onnxruntime==1.32.0
