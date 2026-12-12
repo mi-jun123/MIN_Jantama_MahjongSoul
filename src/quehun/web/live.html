@@ -7,10 +7,72 @@
   <title>MIN 立直麻将 · 实战侧栏</title>
   <link rel="icon" href="crane.svg" type="image/svg+xml">
   <link rel="stylesheet" href="live.css">
-  <script type="module" src="live.js"></script>
+  <link rel="stylesheet" href="live-start.css">
 </head>
 <body>
-  <main id="live-panel">
+  <section id="live-start" aria-labelledby="start-title">
+    <header><img src="crane.svg" alt=""><h1>实战侧栏</h1></header>
+    <div role="status">
+      <h2 id="start-title">请启用 JavaScript</h2>
+      <p id="start-help">在浏览器中允许本页运行 JavaScript 后重试。如果直接打开了文件，请双击项目根目录的 live.cmd。</p>
+    </div>
+    <nav id="start-links">
+      <a href="./live.html" id="start-retry" rel="noreferrer">重新加载</a>
+      <a href="http://127.0.0.1:8765/live.html" id="start-local" rel="noreferrer">打开本机侧栏</a>
+    </nav>
+  </section>
+  <script>
+    (() => {
+      const start = document.getElementById('live-start');
+      const title = document.getElementById('start-title');
+      const help = document.getElementById('start-help');
+      const links = document.getElementById('start-links');
+      const local = document.getElementById('start-local');
+      const file = location.protocol === 'file:';
+      links.hidden = true;
+      local.hidden = !file;
+      title.textContent = file ? '正在检查本机服务…' : '正在启动侧栏…';
+      help.textContent = '';
+      let finished = false;
+      function fail(message) {
+        if (finished) return;
+        finished = true;
+        clearTimeout(deadline);
+        title.textContent = message;
+        help.textContent = file
+          ? '请双击项目根目录的 live.cmd，保持启动窗口打开，再点下方的“打开本机侧栏”。'
+          : '请确认启动窗口仍在运行，然后重新加载。若已关闭，请双击项目根目录的 live.cmd。';
+        links.hidden = false;
+      }
+      const deadline = setTimeout(() => fail(file ? '本机服务连接超时' : '侧栏启动超时'), file ? 2000 : 8000);
+      if (file) {
+        // Never import a file: module or send the local file name to the service.
+        const probe = new Image();
+        probe.referrerPolicy = 'no-referrer';
+        probe.onerror = () => fail('暂时连不上本机服务');
+        probe.onload = () => {
+          if (finished) return;
+          try {
+            location.replace(local.href);
+          } catch {
+            fail('请手动打开本机侧栏');
+          }
+        };
+        probe.src = 'http://127.0.0.1:8765/crane.svg';
+        return;
+      }
+      document.addEventListener('DOMContentLoaded', () => {
+        import('./live.js').then(() => {
+          if (finished) return;
+          finished = true;
+          clearTimeout(deadline);
+          start.remove();
+          document.getElementById('live-panel').hidden = false;
+        }).catch(() => fail('侧栏脚本加载失败'));
+      }, {once: true});
+    })();
+  </script>
+  <main id="live-panel" hidden>
     <header>
       <img src="crane.svg" alt="">
       <h1>实战侧栏</h1>
@@ -23,7 +85,6 @@
       </button>
     </header>
     <p id="pin-hint" role="status" hidden></p>
-    <noscript>请启用 JavaScript 后打开实战侧栏。</noscript>
 
     <section class="felt" aria-label="出牌建议">
       <div id="recommendation" role="status" aria-atomic="true">
@@ -82,7 +143,7 @@
           <button id="clear-hand" type="button" class="plain">清空</button>
         </div>
       </div>
-      <div id="hand" aria-label="手牌顺序"></div>
+      <div id="hand" aria-label="手牌顺序" hidden></div>
       <p id="empty-hand">识别后会按画面顺序显示手牌，可点牌校正。</p>
       <form id="editor" hidden>
         <label for="hand-input">紧凑牌谱</label>
@@ -169,10 +230,10 @@
         <span id="duration" title="本机处理用时，不含采集与传输"></span>
       </div>
       <div class="crop">
-        <canvas id="preview" width="720" height="108" aria-label="共享画面或截图中的手牌区域"></canvas>
+        <canvas id="preview" width="720" height="108" aria-label="共享画面或截图中的手牌区域" hidden></canvas>
         <p id="no-preview">尚无共享画面或截图</p>
       </div>
-      <details id="band-settings">
+      <details id="band-settings" hidden>
         <summary>调整识别范围</summary>
         <p>让预览完整包含手牌，尽量避开牌河。已裁成窄条的截图会直接识别整张。</p>
         <label>上边界 <input id="band-top" type="range" min="0" max="95" value="72"><output for="band-top">72%</output></label>

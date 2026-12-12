@@ -1,0 +1,22 @@
+/* The startup card stays in the opener. PiP copies only live.css. */
+#live-start {
+  width: min(100%, 462px);
+  margin-inline: auto;
+  padding: 0 16px 22px;
+}
+#live-start [role=status] {
+  padding: 16px;
+  border: 1px solid var(--edge);
+  border-radius: 12px;
+  background: #122a2b;
+}
+#start-title { color: var(--ivory); }
+#start-help:not(:empty) { margin-top: 8px; line-height: 1.7; }
+#start-links { margin-top: 12px; flex-wrap: wrap; gap: 12px; }
+#start-links a {
+  padding: 8px 12px;
+  border: 1px solid var(--edge);
+  border-radius: 8px;
+  color: var(--gold);
+  text-decoration: none;
+}
