@@ -27,8 +27,11 @@ panel.prepend(document.querySelector('.symbols'));
 function showText(id, text) {
   const node = get(id);
   const value = text || '';
-  if (node.textContent !== value) node.textContent = value;
-  node.hidden = !value;
+  if (node.textContent !== value) {
+    if (node.firstChild?.nodeType === Node.TEXT_NODE) node.firstChild.data = value;
+    else node.textContent = value;
+  }
+  if (node.hidden !== !value) node.hidden = !value;
 }
 
 function showHand(hand, suggested = -1) {
@@ -36,23 +39,33 @@ function showHand(hand, suggested = -1) {
   const signature = JSON.stringify([hand, suggested, selected, editing]);
   if (row.dataset.hand === signature) return;
   row.dataset.hand = signature;
-  row.replaceChildren();
+  // A changed recommendation should move only the highlight, not reload
+  // every tile in the floating document.
+  while (row.childElementCount > hand.length) row.lastElementChild.remove();
   hand.forEach((code, index) => {
-    const button = row.ownerDocument.createElement('button');
-    button.type = 'button';
+    let button = row.children[index];
+    if (!button) {
+      button = row.ownerDocument.createElement('button');
+      button.type = 'button';
+      button.addEventListener('click', () => {
+        if (!editing) beginEdit(index);
+        else {
+          selected = selected === index ? -1 : index;
+          updateDraft();
+          button.focus({preventScroll: true});
+        }
+      });
+      row.append(button);
+    }
+    if (button.dataset.code !== code) {
+      button.dataset.code = code;
+      button.innerHTML = tile(code);
+    }
     button.classList.toggle('suggested', index === suggested);
     if (editing) button.setAttribute('aria-pressed', String(index === selected));
-    button.setAttribute('aria-label', `第 ${index + 1} 张 ${tileName(code)}${index === suggested ? '，建议打出' : ''}`);
-    button.innerHTML = tile(code);
-    button.addEventListener('click', () => {
-      if (!editing) beginEdit(index);
-      else {
-        selected = selected === index ? -1 : index;
-        updateDraft();
-        row.children[index]?.focus({preventScroll: true});
-      }
-    });
-    row.append(button);
+    else button.removeAttribute('aria-pressed');
+    const label = `第 ${index + 1} 张 ${tileName(code)}${index === suggested ? '，建议打出' : ''}`;
+    if (button.getAttribute('aria-label') !== label) button.setAttribute('aria-label', label);
   });
   get('empty-hand').hidden = editing || hand.length > 0;
   row.hidden = !editing && !hand.length;
@@ -216,6 +229,27 @@ function canApplyTable() {
     (current.status === 'checking' && (current.selfBlocked || current.message?.includes('本人已立直'))));
 }
 
+// Polling returns fresh objects even when only the processing time changed.
+// Keep the original SVGs mounted across identical reads and extra kan dora.
+function showIndicators(codes) {
+  const row = get('indicators');
+  if (!codes) {
+    if (row.firstChild) row.replaceChildren();
+    return;
+  }
+  const label = codes.length ? '指示牌 ' : '指示牌未确认';
+  if (!row.firstChild) row.append(label);
+  else if (row.firstChild.data !== label) row.firstChild.data = label;
+  while (row.childElementCount > codes.length) row.lastElementChild.remove();
+  codes.forEach((code, i) => {
+    const slot = row.children[i];
+    if (slot?.dataset.code === code) return;
+    if (slot) slot.outerHTML = tile(code);
+    else row.insertAdjacentHTML('beforeend', tile(code));
+    row.children[i].dataset.code = code;
+  });
+}
+
 function renderTable(data) {
   table = data;
   const {enabled, manual, used, context, note, tableMs} = data;
@@ -223,39 +257,40 @@ function renderTable(data) {
   if (Number.isFinite(current.ms)) times.push(`手牌 ${Math.round(current.ms)} ms`);
   if (enabled && Number.isFinite(tableMs)) times.push(`桌面 ${Math.round(tableMs)} ms`);
   showText('duration', !editing && times.join(' · '));
-  get('table-section').hidden = editing;
-  get('table-section').dataset.used = String(used);
-  get('table-auto').checked = enabled;
-  get('clear-table').hidden = !manual;
-  get('edit-table').disabled = !canApplyTable() && !context;
-  get('edit-table').title = canApplyTable() || context ? '查看或校正当前桌况' : '请先录入或识别出牌手牌';
-  get('edit-table').textContent = context ? '查看校正' : '手动补录';
+  const section = get('table-section');
+  if (section.hidden !== editing) section.hidden = editing;
+  if (section.dataset.used !== String(used)) section.dataset.used = String(used);
+  if (get('table-auto').checked !== enabled) get('table-auto').checked = enabled;
+  if (get('clear-table').hidden !== !manual) get('clear-table').hidden = !manual;
+  const edit = get('edit-table');
+  const disabled = !canApplyTable() && !context;
+  if (edit.disabled !== disabled) edit.disabled = disabled;
+  const title = disabled ? '请先录入或识别出牌手牌' : '查看或校正当前桌况';
+  if (edit.title !== title) edit.title = title;
+  showText('edit-table', context ? '查看校正' : '手动补录');
   let label = '仅手牌';
   if (enabled) label = ['image', 'live'].includes(current.source) ? '识别中' : '待共享';
-  if (context) label = used ? '已计入' : '待核对';
+  if (context) label = used ? '已计入' : current.status === 'waiting' ? '已读取' : '待核对';
   if (note && !context) label = '仅手牌';
   if (manual) label = used ? '手动已计入' : '手动校正';
   showText('table-state', label);
   showText('table-hint', note);
-  get('table-privacy').hidden = manual;
-  get('table-facts').hidden = !context;
+  if (get('table-privacy').hidden !== manual) get('table-privacy').hidden = manual;
+  if (get('table-facts').hidden !== !context) get('table-facts').hidden = !context;
+  showIndicators(context ? context.indicators || [] : null);
   showText('meld-count', context?.melds?.length ? `本人副露 ${context.melds.length} 张` : '');
   if (context) {
-    const indicators = context.indicators || [];
-    get('indicators').innerHTML = indicators.length
-      ? '指示牌 ' + indicators.map(tile).join('') : '指示牌未确认';
     const count = (context.rivers || []).reduce((sum, river) => sum + river.length, 0);
     showText('river-count', `已读河牌 ${count} 张`);
     const threats = seats.filter((_, i) => context.riichi?.[i]);
     showText('riichi-seats', threats.length ? threats.join('、') + '立直' : '');
   } else {
-    get('indicators').replaceChildren();
     showText('river-count', '');
     showText('riichi-seats', '');
   }
   if (!get('table-editor').hidden) {
     const valid = canApplyTable() && current.hand.join(',') === tableHand;
-    get('apply-table').disabled = !valid;
+    if (get('apply-table').disabled !== !valid) get('apply-table').disabled = !valid;
     if (!valid) showText('table-error', current.status === 'waiting'
       ? '等候中可查看桌况，轮到出牌时请重新打开校正。'
       : '当前手牌不可用或已变化，请重新打开校正。');

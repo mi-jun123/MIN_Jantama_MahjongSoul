@@ -247,6 +247,19 @@ header > img { width: 34px; }
 }
 #riichi-seats, #table-section #table-error { color: var(--warn); }
 #indicators { gap: 3px; }
+/* Automatic reads can arrive after the hand or expire first. Reserve a
+   facts row and one line of status without displaying stale information. */
+#table-section:has(#table-auto:checked) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto auto minmax(38px, auto) minmax(20px, auto) auto;
+}
+#table-privacy { grid-row: 2; }
+#table-facts { grid-row: 3; }
+#table-hint { grid-row: 4; }
+#table-editor { grid-row: 5; }
+#table-facts #indicators { min-width: 6em; }
+#river-count { min-width: 6.5em; }
 #table-editor {
   padding: 11px;
   border: 1px solid var(--edge);
@@ -352,6 +365,7 @@ nav { gap: 17px; margin-top: 7px; }
   .felt { padding: 19px; }
 }
 @media (max-width: 505px) {
+  :root { scrollbar-gutter: stable; scrollbar-width: thin; }
   #live-panel, #detached { width: 100%; min-height: 100dvh; }
 }
 @media (max-width: 369px) {
@@ -380,6 +394,8 @@ nav { gap: 17px; margin-top: 7px; }
 .floating #best-tile { --pai: 46px; }
 .floating #reason { margin-top: 3px; }
 .floating .hand-section { margin-block: 6px; }
+.floating [data-mode=live] .hand-section { min-height: 84px; }
+.floating [data-mode=live] #recommendation { min-height: 56px; }
 .floating #table-section { padding: 3px 0 6px; }
 .floating #table-section:has(#table-auto:checked) #table-privacy { display: none; }
 .floating #alternatives summary { min-height: 39px; --pai: 21px; }

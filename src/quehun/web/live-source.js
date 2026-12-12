@@ -65,18 +65,51 @@ function looksLifted(current, baseline, columns) {
   return moved >= 5 && residual < changes * 0.45;
 }
 
+// Only a tall run of neutral paper belongs to an upright tile. Blinking
+// network bars, the countdown, felt effects and coloured tile backs can all
+// change inside the preview without changing the hand. Use both frames so
+// a disappearing tile (including the drawn tile) is detected immediately.
+function paperBounds(pixels) {
+  const top = new Uint8Array(thumbWidth).fill(thumbHeight);
+  const bottom = new Uint8Array(thumbWidth);
+  const count = new Uint8Array(thumbWidth);
+  for (let i = 0; i < pixels.length; i += 4) {
+    const r = pixels[i], g = pixels[i + 1], b = pixels[i + 2];
+    const low = Math.min(r, g, b);
+    if (low < 148 || Math.max(r, g, b) - low > 52) continue;
+    const x = (i / 4) % thumbWidth, y = Math.floor(i / (4 * thumbWidth));
+    if (!count[x]++) top[x] = y;
+    bottom[x] = y;
+  }
+  for (let x = 0; x < thumbWidth; x++) {
+    if (count[x] < 10 || bottom[x] - top[x] < 23) top[x] = thumbHeight;
+  }
+  return {top, bottom};
+}
+
 // Local patches catch a single changed glyph among thirteen identical tiles.
 function handChange(current, baseline) {
   if (!baseline) return 'change';
   const patches = new Uint16Array(thumbWidth / 16);
   const columns = new Uint8Array(thumbWidth);
+  let before, after, outside = 0;
   for (let i = 0; i < current.length; i += 4) {
     if (!changedPixel(current, baseline, i, i)) continue;
+    before ??= paperBounds(baseline);
+    after ??= paperBounds(current);
     const x = (i / 4) % thumbWidth;
+    const y = Math.floor(i / (4 * thumbWidth));
+    if ((y < before.top[x] || y > before.bottom[x]) &&
+        (y < after.top[x] || y > after.bottom[x])) {
+      outside++;
+      continue;
+    }
     columns[x]++;
     patches[x >> 4]++;
   }
-  if (!patches.some(count => count >= 12)) return 'same';
+  // A weak signal still requests a re-read. It cannot clear the panel or
+  // cancel a pending decision on its own.
+  if (!patches.some(count => count >= 12)) return outside >= 12 ? 'review' : 'same';
   return looksLifted(current, baseline, columns) ? 'lift' : 'change';
 }
 
@@ -140,7 +173,7 @@ export function createSource({canvas, onState, onTable = () => {}}) {
   let epoch = 0, controller = null, previous = '', paused = false;
   let top = 0.72, bottom = 1, source = 'idle', lastTime = -1, lastFrame = 0;
   let baseline = null, revision = 0, frame = 0, sent = 0, busy = false;
-  let recheckAt = 0, expiresAt = 0, retryAt = 0;
+  let recheckAt = 0, expiresAt = 0, retryAt = 0, lastReview = 0;
   let waitingHand = null, decisionHand = '', extra = null, callResult = null, callPrior = null;
   let historyUntil = 0;
   function clearHistory() {
@@ -151,13 +184,14 @@ export function createSource({canvas, onState, onTable = () => {}}) {
     callPrior = null;
     historyUntil = 0;
   }
-  let lastKey = '';
+  let lastKey = '', display = initial;
   const publish = update => {
     const state = {...initial, source, sharing: !!stream, ...update};
     // Avoid replacing focusable tiles or repeating screen reader announcements.
     const key = JSON.stringify({...state, ms: null});
     if (key !== lastKey) {
       lastKey = key;
+      display = state;
       onState(state);
     }
   };
@@ -176,7 +210,7 @@ export function createSource({canvas, onState, onTable = () => {}}) {
     cancelSample();
     controller?.abort();
     baseline = null;
-    revision = frame = sent = recheckAt = expiresAt = retryAt = 0;
+    revision = frame = sent = recheckAt = expiresAt = retryAt = lastReview = 0;
     busy = false;
     previous = '';
     lastTime = -1;
@@ -404,16 +438,23 @@ export function createSource({canvas, onState, onTable = () => {}}) {
       const change = handChange(snapshot, baseline);
       if (change !== 'same') {
         baseline = snapshot;
-        recheckAt = 0;
+        if (change !== 'review' || started - lastReview >= 260) {
+          recheckAt = 0;
+          lastReview = started;
+        }
       }
       // A lift triggers a prompt recheck without suppressing the already
       // confirmed hand. Any changed recognition still needs two matching frames.
       if (change === 'change') {
         revision++;
-        table.obscured();
         previous = '';
         expiresAt = 0;
-        if (started >= retryAt) emit({status: 'checking', message: loading});
+        // Remove an actionable discard immediately. A waiting hand has
+        // no such action to revoke. Only a new recognised hand invalidates
+        // the separate table reading (see needsFrame), not every pixel.
+        if (started >= retryAt && display.status !== 'waiting') {
+          emit({status: 'checking', message: loading, hand: display.hand});
+        }
       }
       table.inspect(video, bounds);
       analyze(token);

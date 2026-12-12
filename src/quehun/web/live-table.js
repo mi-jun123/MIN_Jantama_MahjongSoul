@@ -45,7 +45,9 @@ export function createTable({publish, onTable}) {
   let lastHand = '', sampledAt = -Infinity;
   let base = null, previous = null, signature = '', note = '', used = false;
   let lockedHand = '', correctedHand = '', pending = 0;
+  let waitingKey = '', lockedWait = '';
   let detectedMelds = null, pendingMelds = '';
+  let lastDisplay = '', displayingFacts = false, swapTimer = 0, swapUntil = 0;
 
   const handKey = hand => [...hand].sort().join(',');
 
@@ -56,9 +58,18 @@ export function createTable({publish, onTable}) {
   }
 
   function notify() {
+    clearTimeout(swapTimer);
+    swapTimer = 0;
     const message = detectedMelds && !context && tableMs !== null
       ? '已识别本人副露，宝牌与牌河未确认。' : note;
-    onTable({enabled, manual, context: combined(), note: message, used, tableMs});
+    const data = {enabled, manual, context: combined(), note: message, used, tableMs};
+    // An unchanged read with slightly different timing must not repaint the
+    // facts or change their status. Still clear the time when a read fails.
+    const key = JSON.stringify({...data, tableMs: Number.isFinite(tableMs)});
+    if (lastDisplay === key) return;
+    lastDisplay = key;
+    displayingFacts = Boolean(enabled && !used && data.context);
+    onTable(data);
   }
 
   function clearDecision() {
@@ -96,13 +107,14 @@ export function createTable({publish, onTable}) {
     return Boolean(key && !confirmed);
   }
 
-  function reset(temporary = false) {
+  function reset(temporary = false, replacing = false) {
     frameRequest?.abort();
     frameRequest = null;
     clearDecision();
     clearMelds();
     base = previous = null;
-    if (!temporary) lockedHand = correctedHand = '';
+    waitingKey = '';
+    if (!temporary) lockedWait = lockedHand = correctedHand = '';
     if (!temporary || !manual) {
       context = null;
       manual = false;
@@ -112,7 +124,15 @@ export function createTable({publish, onTable}) {
     nextRead = validUntil = 0;
     tableMs = null;
     note = '';
-    notify();
+    if (replacing && displayingFacts) {
+      // Both decisions and evidence were discarded above. Only defer the
+      // visible clear of unscored facts while the new mask is in flight.
+      // Rapid changes cannot restart the deadline indefinitely.
+      if (!swapTimer) {
+        swapUntil = performance.now() + 140;
+        swapTimer = setTimeout(notify, 140);
+      }
+    } else notify();
   }
 
   // Drop every automatic observation and pending request, but losing a frame
@@ -145,6 +165,7 @@ export function createTable({publish, onTable}) {
       clearMelds();
       note = '立直标记暂未确认，可手动校正。';
       handOnly();
+      notify();
       return;
     }
     const body = JSON.stringify({hand: base.hand, previous: previous || undefined, context: effective});
@@ -190,12 +211,22 @@ export function createTable({publish, onTable}) {
     }
   }
 
+  // The table and the second matching hand frame can arrive in either order.
+  // Keep only the key of the 13 concealed tiles, never the river or markers.
+  function rememberRiichi() {
+    if (enabled && waitingKey && context?.riichi?.[0]) lockedWait = waitingKey;
+  }
+
   function observe(state, prior, confirmedWaiting = false) {
+    waitingKey = '';
     if (state.status !== 'ready' && state.status !== 'complete') {
       if (state.status === 'error') obscured();
       if (confirmedWaiting) {
         lockedHand = '';
         if (manual) reset();
+        if (enabled && state.hand.length === 13) waitingKey = handKey(state.hand);
+        if (waitingKey !== lockedWait) lockedWait = '';
+        rememberRiichi();
       }
       if (base) {
         clearDecision();
@@ -206,8 +237,15 @@ export function createTable({publish, onTable}) {
       return;
     }
     const key = handKey(state.hand);
+    if (swapTimer) notify(); // No old table may accompany an actionable hand.
     if (manual && correctedHand !== key) reset();
-    if (lockedHand !== key) lockedHand = '';
+    // added is the verified multiset difference from the previous stable
+    // wait. Sorting keeps a red five distinct from its ordinary counterpart.
+    if (enabled && lockedWait && state.added && key === handKey([...lockedWait.split(','), state.added])) {
+      lockedHand = key;
+    } else if (lockedHand !== key) {
+      lockedHand = lockedWait = '';
+    }
     base = state;
     previous = prior;
     if (combined()) rank();
@@ -228,6 +266,7 @@ export function createTable({publish, onTable}) {
     frameRequest = null;
     manual = Boolean(input);
     correctedHand = input ? handKey(base.hand) : '';
+    waitingKey = lockedWait = '';
     if (!active) lockedHand = '';
     clearMelds();
     context = input;
@@ -250,6 +289,9 @@ export function createTable({publish, onTable}) {
   async function inspect(frame, bounds) {
     if (!enabled) return;
     const now = performance.now();
+    // In picture-in-picture the opener's timer can be throttled. The active
+    // sampler also enforces the deadline while a replacement is in flight.
+    if (swapTimer && now >= swapUntil) notify();
     if (validUntil && now >= validUntil) {
       context = null;
       tableMs = null;
@@ -271,6 +313,7 @@ export function createTable({publish, onTable}) {
         if (request !== frameRequest) return;
         if (performance.now() - now >= 2200) throw Error('桌况已过期');
         context = data.context;
+        rememberRiichi();
         tableMs = data.ms;
         note = data.note || '';
         validUntil = now + 2200;
@@ -294,11 +337,10 @@ export function createTable({publish, onTable}) {
 
   function needsFrame(key) {
     if (lastHand === key) return false;
-    // A hand change usually triggered a read in the video loop already.
-    // A changed recognition without a large pixel change must also invalidate
-    // the previous table, even during the normal 1.2 second polling interval.
+    // The first observation can share the video loop's initial mask. Every
+    // changed hand needs its own mask, even during the normal polling interval.
     const refresh = enabled && (Boolean(lastHand) || performance.now() - sampledAt > 300);
-    if (refresh) obscured();
+    if (refresh) reset(true, true);
     lastHand = key;
     return refresh;
   }

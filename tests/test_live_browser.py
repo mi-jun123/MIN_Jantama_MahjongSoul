@@ -72,7 +72,7 @@ window.fetch = async (url, options) => {
         const info = mock.context;
         if (mock.delayTable) await new Promise(resolve => {mock.releaseTable = resolve});
         if (mock.failTable) throw new TypeError("Table service offline");
-        return Response.json({context: info, ms:4, note:info ? '' : '牌河未确认'});
+        return Response.json({context: info, ms:mock.tableMs ?? 4, note:info ? '' : '牌河未确认'});
     }
     if (url === '/api/live/hand' && JSON.parse(options.body).context) {
         mock.contexts.push(JSON.parse(options.body));
@@ -306,7 +306,7 @@ def start_call_scene(page, base_url, *, hold_second=False):
         capture.delayDecision = true;
         const best = document.querySelector('#best');
         new MutationObserver(() => capture.shown.push(best.textContent))
-          .observe(best, {childList:true});
+          .observe(best, {childList:true, characterData:true, subtree:true});
     }""",
         [timeline, hold_second],
     )
@@ -461,8 +461,172 @@ def watch_discards(page):
         const best = document.querySelector('#best');
         new MutationObserver(() => {
             if (best.textContent) capture.shown.push(best.textContent);
-        }).observe(best, {childList:true});
+        }).observe(best, {childList:true, characterData:true, subtree:true});
     }""")
+
+
+def test_table_replacement_is_atomic_bounded_and_never_feeds_the_old_context(sidebar):
+    page = sidebar
+    # Drive the real mask reader independently of the sampler to control
+    # exactly which request finishes before a new hand is confirmed.
+    page.evaluate("""async () => {
+        const {createTable} = await import('./live-table.js');
+        const frame = document.createElement('canvas');
+        frame.width = 960;
+        frame.height = 540;
+        window.updates = [];
+        window.reader = createTable({
+            publish() {}, onTable(data) { updates.push(data.context?.indicators[0] ?? null); },
+        });
+        reader.enable(true);
+        window.readTable = (key, tile) => {
+            capture.context = {indicators: [tile]};
+            if (!reader.needsFrame(key)) throw Error('Expected a new table');
+            return reader.inspect(frame, [0, 0, 960, 540, false]);
+        };
+        await readTable('first', '1s');
+        updates.length = 0;
+        capture.tableMs = 42;
+        await readTable('same', '1s');
+        await readTable('changed', '2s');
+    }""")
+    assert page.evaluate("updates") == ["2s"]
+    page.evaluate("""() => {
+        capture.delayTable = true;
+        window.pending = readTable('slow', '3s');
+        if (updates.length !== 1) throw Error('Synchronous clear');
+    }""")
+    page.wait_for_function("!!capture.releaseTable && updates.length === 2")
+    assert page.evaluate("updates") == ["2s", None]
+    page.evaluate("async () => {capture.releaseTable(); await pending}")
+    assert page.evaluate("updates") == ["2s", None, "3s"]
+    page.evaluate("""() => {
+        capture.releaseTable = null;
+        window.pending = readTable('next', '4s');
+        reader.observe(capture.ready);
+    }""")
+    page.wait_for_function("!!capture.releaseTable")
+    assert not page.evaluate("capture.contexts")
+    assert page.evaluate("updates.at(-1)") is None
+    page.evaluate("async () => {reader.enable(false); capture.releaseTable(); await pending}")
+    assert "4s" not in page.evaluate("updates")
+    assert not page.evaluate("capture.contexts")
+
+
+def start_locked_wait(page, *, late_marker=False):
+    page.evaluate(
+        """delay => {
+        capture.context = {
+            riichi:[true,true,false,false], indicators:['4s'], rivers:[[],['1m'],[],[]],
+        };
+        // The extra red five is in the middle of the next hand, beside a regular five.
+        capture.waiting.hand = capture.ready.hand.filter(t => t !== '5pr');
+        capture.count = 13;
+        capture.delayTable = delay;
+    }""",
+        late_marker,
+    )
+    page.locator("#table-auto").check()
+    page.locator("#share").click()
+    status(page, "waiting")
+    page.wait_for_function("capture.calls >= 2")
+    if late_marker:
+        page.wait_for_function("!!capture.releaseTable")
+        page.evaluate("capture.delayTable = false; capture.releaseTable()")
+    page.wait_for_function("document.querySelector('#riichi-seats').textContent.includes('本人')")
+    watch_discards(page)
+
+
+def expect_locked_draw(page):
+    page.evaluate("capture.count = 14")
+    page.wait_for_function("""() => document.querySelectorAll('#hand button').length === 14 &&
+        (document.querySelector('#best').textContent ||
+         document.querySelector('#message').textContent.includes('暂停切牌建议'))""")
+    assert page.locator("#answer").is_hidden()
+    assert page.locator("#table-facts").is_hidden()
+    assert page.locator("#table-section").get_attribute("data-used") == "false"
+    assert not page.evaluate("capture.shown")
+
+
+def test_stable_riichi_wait_holds_through_draw_discard_and_another_draw(sidebar):
+    page = sidebar
+    start_locked_wait(page, late_marker=True)
+    page.evaluate("capture.failTable = true; capture.context = null")
+    expect_locked_draw(page)
+    page.evaluate("capture.failTable = false")
+    change_to_waiting(page, 13)
+    # The new table omitted self riichi. Do not show the old safety label or
+    # use a previous river even though exactly the same 13 tiles remain.
+    page.evaluate("""() => {
+        capture.context = {riichi:[false,false,false,false], indicators:['2s']};
+        capture.ready = capture.other;
+    }""")
+    expect_locked_draw(page)
+    assert not page.evaluate("capture.contexts")
+    page.locator("#table-auto").uncheck()
+    status(page, "ready")
+    assert "现物" not in page.locator("#reason").inner_text()
+
+
+@pytest.mark.parametrize("short_read", [True, False])
+def test_riichi_transfer_requires_a_stable_wait_and_an_exact_draw(sidebar, short_read):
+    page = sidebar
+    page.evaluate(
+        """hold => {
+        capture.context = {riichi:[true,false,false,false]};
+        capture.count = 13;
+        capture.hold = hold ? 2 : 0;
+    }""",
+        short_read,
+    )
+    page.locator("#table-auto").check()
+    page.locator("#share").click()
+    page.wait_for_function("capture.calls >= 2")
+    page.wait_for_function("document.querySelector('#riichi-seats').textContent.includes('本人')")
+    if short_read:
+        # A single 13-tile observation plus a valid marker is insufficient.
+        page.wait_for_function("!!capture.release")
+        page.evaluate("capture.context = null; capture.count = 14")
+        page.wait_for_function("""() => {
+            const c = document.querySelector('#preview');
+            return c.getContext('2d').getImageData(781, c.height - 18, 1, 1).data[0] > 200;
+        }""")
+        page.evaluate("capture.release()")
+    else:
+        # 13 -> 14 but an existing red five was also replaced.
+        page.evaluate("capture.context = null; capture.ready = capture.other; capture.count = 14")
+    status(page, "ready")
+    assert "新增" not in page.locator("#stats").inner_text()
+    assert not page.evaluate("capture.contexts")
+
+
+@pytest.mark.parametrize("release", ["hand", "manual", "source"])
+def test_waiting_riichi_lock_does_not_leak_into_other_hands_or_modes(sidebar, release):
+    page = sidebar
+    start_locked_wait(page)
+    page.evaluate("capture.context = null")
+    expect_locked_draw(page)
+    if release == "manual":
+        page.locator("#edit-table").click()
+        page.locator("#indicator-input").fill("2s")
+        page.locator("#apply-table").click()
+        page.wait_for_function("document.querySelector('#table-state').textContent === '手动已计入'")
+    else:
+        if release == "source":
+            page.locator("#stop").click()
+            page.evaluate("capture.count = 13; capture.calls = 0")
+            page.locator("#share").click()
+            page.wait_for_function("capture.calls >= 2")
+        else:
+            page.evaluate("""() => {
+                capture.ready = capture.other;
+                capture.waiting.hand = capture.other.hand.slice(0,-1);
+            }""")
+            change_to_waiting(page, 13)
+        page.evaluate("capture.count = 14")
+    status(page, "ready")
+    assert "现物" not in page.locator("#reason").inner_text()
+    assert not page.locator("#riichi-seats").inner_text()
 
 
 def test_own_riichi_holds_through_expiration_and_temporary_missing_marks(sidebar):
