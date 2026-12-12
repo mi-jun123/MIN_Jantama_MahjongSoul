@@ -157,7 +157,7 @@ class Coach:
                     tenpai = [round(float(p), 3) for p in values]
             except Exception as exc:
                 logger.warning("Skipping tenpai estimates: %s", exc)
-                self.notice = "本轮听牌预测不可用，动作建议仍可使用。"
+                self.notice = (self.notice or "") + "本轮听牌预测不可用，动作建议仍可使用。"
 
         best = order[0]
         return {
