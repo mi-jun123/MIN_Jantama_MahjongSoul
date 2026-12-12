@@ -1,0 +1,22 @@
+# Local replays, reports and model files
+/data/
+/replays/
+/reports/
+/models/
+*.pth
+*.pt
+*.safetensors
+*.onnx
+
+# Local settings and credentials
+.env
+.env.*
+!.env.example
+/configs/local.*
+
+# Python environments and caches
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
