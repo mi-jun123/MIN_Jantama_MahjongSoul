@@ -1,6 +1,82 @@
-# 本地对练接口 v1
+# 本机 HTTP 接口
 
-前端挂载在 / ，同源。POST 均使用 application/json。成功返回下列完整快照。错误返回 JSON detail，409 表示动作过期，应拉取最新状态。单个本地服务可同时操作多场独立对局。刷新后用 sessionStorage 中的 id 取最新快照，404 时新建。
+只在 127.0.0.1 运行。侧栏和模拟牌桌共享服务，状态相互独立。响应使用 `Cache-Control: no-store`。来自其他网站的 POST 返回 403。
+
+## 实战侧栏
+
+| 接口 | 输入与输出 |
+| --- | --- |
+| GET `/live.html` | 置顶侧栏。用户手动选择共享标签页，或导入本地图片 |
+| POST `/api/live/frame` | 请求体为手牌区域的 JPEG 或 PNG。宽 160–2048，高 40–1080。返回立牌与当帧分析结果。可靠时另外返回本人副露 `detected_melds` 和按钮 `prompts` |
+| POST `/api/live/table` | 1440×810、只保留宝牌区和中央牌河、计分台区的 JPEG 或 PNG。返回 `context`、`note`、`ms`。可另含 `river_slots`、`offer` 或 `glow`。没有可靠桌况时 `context` 为 null |
+| POST `/api/live/hand` | JSON，必填 `hand` 为 1 至 14 张立牌，保留画面顺序。可选 `previous` 和 `context` 用于推断刚发生的吃碰及结合桌况排序 |
+| POST `/api/live/plan` | 等牌时预判。JSON 包含 `hand` 和可选的 `context`，返回 `status`、`options`、`ms` |
+| POST `/api/live/call` | 给定来牌判断吃、碰或过。返回 `advice` 与 `ms`。不可鸣牌时 `advice` 可为 null |
+| GET `/field.html` | 独立实战记录，仅在浏览器存储。没有服务端写入接口 |
+| GET `/api/health` | 启动器复用端口前核对服务名 `min-jantama` |
+
+五个分析接口均无状态，不创建游戏实例。`ms` 只统计服务处理时间。共享画面时由浏览器确认前后手牌、合并桌况和丢弃旧响应。两个图像接口每次最多 2,000,000 字节。媒体类型不符返回 415，图像过大返回 413，图像无效返回 422，图像识别依赖缺失或模型校验失败返回 503。手动录入可以独立使用。
+
+### 来牌前后的判断
+
+`/plan` 接受 13、10、7、4 或 1 张等待手牌。返回状态为 `ready`、`locked`、`unavailable` 或 `check`。每项包含来牌 `offered`、动作类别 `kind`、消耗组合 `combinations` 和对应建议。吃只考虑上家，碰用座位 1 代表任意对手。预判中的座位不表示实际发生了舍牌。
+
+下例为发给 `/call` 的请求。下家刚打出的红中已包含在牌河中，故 `in_river` 为 true。服务端先核对该家最后一张牌，再从副本中移除这一张，避免计数两次。
+
+```json
+{
+  "hand": ["1m","2m","3m","1p","2p","3p","6s","7s","4p","4p","C","C","9m"],
+  "offered": "C",
+  "seat": 1,
+  "available": ["pon"],
+  "in_river": true,
+  "context": {"rivers": [[],["C"],[],[]], "seat_wind": "S", "round_wind": "E"}
+}
+```
+
+此例建议 `pon`，消耗 `["C","C"]`，再打 `9m`。结果动作还包括 `chi`、`pass`、`check`。未填 `available` 时枚举吃和碰，提供时只考虑列出的动作。包含 `win` 时优先核对和牌。未填 `in_river` 时视为尚未计入牌河，若填写为 true 但末张不符则返回 422。
+
+`/table` 返回的 `river_slots` 对应四家已读牌的原始格位 0–17，仅供浏览器核对相邻画面。舍牌标记 `offer` 与仅有亮框的 `glow` 互斥，格式为 `{"seat":3,"tile":"2p"}`。三者都在 `context` 外。客户端仍需检查当前按钮与牌河末张。
+
+### 吃牌后请求示例
+
+```json
+{
+  "hand": ["1m","3m","6m","8m","9m","3p","6p","6s","8s","F","F"],
+  "previous": ["1m","3m","6m","8m","9m","3p","4p","5p","6p","6s","8s","F","F"],
+  "context": {
+    "indicators": ["4s"],
+    "rivers": [["1p"], ["9m","E"], [], ["C"]],
+    "riichi": [false,true,false,false],
+    "melds": ["3p","4p","5p"]
+  }
+}
+```
+
+- 牌名使用 MJAI 编码。0 至 3 号位分别为本人、下家、对家、上家。`rivers` 和 `riichi` 如提供都须有四项。立直状态使用布尔值。桌况字段均可省略，未知信息不填。
+- `seat_wind` 与 `round_wind` 分别为自风和场风，取值为 `E`、`S`、`W`、`N`。风位不计入可见牌张数。
+- `indicators` 填 0 至 5 张指示牌。系统计算实际宝牌。河牌排除被鸣走的牌。`melds` 只填本人完整固定面子，含吃进、碰进的牌与杠的第 4 张。自动识别暂只支持完整吃碰。最多 16 张。
+- `previous` 为鸣牌前稳定的等待手牌。此例少了四筒和五筒，`call_limits` 返回 `["3p","6p"]`。副露已包含这次吃牌，进张核算只扣一次。前后手牌无法对应时跳过食替推断。
+- `/frame` 的 `detected_melds` 来自右下角副露，与 `hand` 分开。只有客户端在 `/hand` 的 `context.melds` 中明确提供才影响此处的桌况排序。
+
+### 分析结果
+
+`/frame` 与 `/hand` 都返回 `hand`、`status`、`message`、`note`、`candidates`、`call_limits`、`context_used` 和 `ms`。`context_used` 表示本次分析已采用额外信息。冲突时撤回对应桌况和现物结论，仍保留可确定的本巡食替限制。
+
+门清首选舍牌能听牌时，可能另有 `riichi_advice`，包含 `action`（`riichi`、`hold` 或 `check`）、`discard` 和 `reason`。该提示没有核验点棒数、剩余牌山或游戏的完整合法动作。
+
+| status | 界面行为 |
+| --- | --- |
+| ready | 14、11、8、5 或 2 张，可显示候选。直播需要连续两帧完整手牌一致 |
+| waiting | 13、10、7、4 或 1 张，可核对识别结果，等待摸牌或鸣牌，不显示旧建议 |
+| checking | 牌面或数量待确认、本人已立直或没有可给出的普通舍牌动作，暂停建议 |
+| complete | 已构成和牌形，需核对役种和实际提示，不推荐舍牌 |
+
+每个候选包含 `index`、`tile`、`shanten`、`ukeire`、`improvements`、`reason`、`safety` 和 `safe_seats`。`index` 为原始手牌的零基下标。`improvements` 含进张牌名与未见张数上限。`safe_seats` 只列出在相应立直者本人的牌河中看到该牌的座位编号，不能据此断言对其他人也安全。
+
+## 本地对练 v1
+
+前端挂载在 / ，同源。对练 POST 使用 application/json。成功返回下列完整快照。错误返回 JSON detail，409 表示动作过期，应拉取最新状态。单个本地服务可同时操作多场独立对局。刷新后用 sessionStorage 中的 id 取最新快照，404 时新建。
 
 - POST /api/games 新建并开打，参数 `{"rank":"雀杰","stars":1,"engine":"auto","seat":0}`。rank 为雀杰或雀豪，stars 1–3，engine 为 auto 或 rules，seat 为起始东南西北 0–3 或随机 -1。字段均可省略。默认四人金南雀杰一星，起始东家。
 - GET /api/games/{id}

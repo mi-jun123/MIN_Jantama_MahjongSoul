@@ -1,31 +1,67 @@
-# 验收计划
+# 测试与复现
 
-[返回项目首页](../README.md) · [策略与取舍](../docs/strategy.md)
+[项目首页](../README.md) · [本次实测](../docs/field-test.md) · [迭代计划](../docs/roadmap.md)
 
-以下是待实现的测试规格。当前没有可执行测试或对局成绩。
+## 一次跑全
 
-## 单局与决策用例
+在项目根目录完成 `setup.cmd`，再用 PowerShell 执行以下命令。
 
-| 编号 | 局面或操作 | 应观察到的结果 |
+```powershell
+$python = ".\.venv\Scripts\python.exe"
+& $python -m pip install -e ".[dev]"
+& $python -m pip check
+& $python scripts/setup_vision.py --check
+& $python scripts/setup_model.py --check
+& $python -m ruff check .
+& $python -m ruff format --check .
+& $python -m pytest -q -rs --tb=short
+```
+
+浏览器测试按可用情况选择 Playwright Chromium、本机 Chrome 或 Edge。缺少浏览器可执行 `& $python -m playwright install chromium`。缺少可选模型、识别包或浏览器时相关测试可能跳过。发布验收要核对实际运行范围和跳过原因。只测核心逻辑时可运行 `& $python -m pytest -q -m "not browser and not model and not vision and not slow"`。
+
+## 修改后先跑什么
+
+| 变更 | 针对性测试 | 核心失败场景 |
 | --- | --- | --- |
-| R01 | 同一局分别从天凤六格式和已核对的 MJAI 文件进入 | 指定座位的出牌、鸣牌、立直时序、供托、本场与结算一致 |
-| R02 | 手牌同时有赤五和普通五，一张牌从牌河被碰走 | 两种五可以分别选择，鸣牌所用的那张舍牌只计一次 |
-| R03 | 修改决策点之后的摸牌，或交换当时不可见的对手手牌与牌山，构造两份合法牌谱 | 可见输入一致。固定引擎版本与随机种子后，建议一致 |
-| R04 | 振听时出现可和牌，另测自摸、立直后动作与抢杠 | 不推荐非法荣和，合法自摸不被拦截，决策窗口只处理一次 |
-| R05 | 规则不支持、同种牌出现第五张或事件缺失 | 指明首个错误位置，不继续输出受影响的建议 |
-| D01 | 模型缺失、超时、给出非法动作或仅返回排序 | 明示降级或能力限制，不把模型分数当作点数和放铳率 |
-| D02 | 将策略文档中的南四局示例切换为净点数、争一、缺结算表的段位分模式 | 依次选 B、选 A、提示无法计算段位分 |
-| D03 | 一张牌是上家的现物，但下家也立直且未打过这张牌 | 分别说明两家风险，不能标记为对全场安全 |
-| Y01 | 国士缺的牌已全部明示，或大三元只做成两刻一对 | 前者排除该路线，后者不判定已成役满 |
-| Y02 | 四暗刻双碰荣和、双碰自摸和单骑荣和 | 其余条件相同时，只有后两种成立 |
-| Y03 | 固定主目标与风险估计，切换关闭、仅提示与近似同分择优 | 前两种排序一致，第三种仅在所有条件通过时才改选 |
-| Y04 | 代入策略示例，损失上界从 90 点降至 50 点，再让风险超限 | 依次维持原推荐、允许择优、维持原推荐 |
+| 规则和事件 | [test_game.py](test_game.py) · [test_visible_events.py](test_visible_events.py) | 信息泄露、漏摸、重复摸、跨局残留、立直与鸣牌、杠后补牌、流局、供托 |
+| 本地建议 | [test_coach.py](test_coach.py) · [test_mortal.py](test_mortal.py) · [test_mortal_inference.py](test_mortal_inference.py) | 赤五、被鸣走的牌、立直后通过的牌、非法动作、权重损坏、缺模型、双重降级 |
+| 实战侧栏 | [test_hand.py](test_hand.py) · [test_vision.py](test_vision.py) · [test_live.py](test_live.py) | 重复实体牌、特殊牌形、起手张数、抬牌、缺口、低置信度、无效文件、跨站请求 |
+| 吃碰与立直 | [test_call_plan.py](test_call_plan.py) · [test_calls.py](test_calls.py) · [test_call_winds.py](test_call_winds.py) · [test_reach.py](test_reach.py) | 预判、动作约束、赤五、振听、食替、连风、客风、追立、无役和本人副露缺失 |
+| 桌面识别 | [test_table_vision.py](test_table_vision.py) · [test_prompts.py](test_prompts.py) · [test_winds.py](test_winds.py) | 遮罩、按钮、弱高亮、风位、方向与河牌末张不一致 |
+| 实时动作 | [test_live_actions.py](test_live_actions.py) · [test_live_plan.py](test_live_plan.py) · [test_live_river.py](test_live_river.py) · [test_live_call_entry.py](test_live_call_entry.py) | 双帧确认、旧缺口恢复、多个新增格、提示撤回、和牌优先、校正与来牌去重 |
+| 侧栏稳定性 | [test_live_buttons.py](test_live_buttons.py) · [test_live_layout.py](test_live_layout.py) · [test_live_flicker.py](test_live_flicker.py) · [test_live_suspend.py](test_live_suspend.py) | 置顶窗口按钮位移、重复绘制、选牌焦点、取消校正和关闭浮窗后旧提示 |
+| 网页和置顶 | [test_browser.py](test_browser.py) · [test_live_browser.py](test_live_browser.py) | 整场真人界面、触屏与键盘、录入校正、置顶移回、迟到响应、冻结、断线和恢复 |
+| 服务和启动 | [test_api.py](test_api.py) · [test_launcher.py](test_launcher.py) | 双击、旧版本、错误回滚、刷新续局、轮换座位、离线安装、脚本复用端口 |
+| 结算和研究记录 | [test_ranking.py](test_ranking.py) · [test_field.py](test_field.py) | 同点、负分、向上取整、星级、场长分组、PT 空值与零、删除确认、CSV、无对外请求 |
+| 评测脚本 | [test_evaluation.py](test_evaluation.py) · [test_bench_vision.py](test_bench_vision.py) | 缺失座位、混合引擎、区间重采样、错位牌列、标签格式及来源核验 |
 
-## 怎么验证整场收益
+## 进阶验证
 
-1. **先固定参照。** A 组为基础策略，B 组换成候选 AI 并关闭额外役满偏好，C 组仅在 B 的基础上打开役满择优。B 对 A 看模型效果，C 对 B 看偏好代价。
-2. **配对模拟。** 固定规则、对手池和起始随机种子，轮换座位。动作分歧后由模拟器继续，不能沿用实战后续摸牌来给另一种打法计分。调参样本与最终评估样本分开。
-3. **按整场汇总。** 主指标按目标模式设定。同时记录平均净点数、一位率、四位率、放铳率、平均放铳损失、役满次数及总局数。单列役满偏好实际改选次数和这些改选带来的收益差。
-4. **报告不确定性。** 按配对种子分组估计差值的置信区间。事先约定可接受的收益损失与风险增幅，再检查区间上界。役满样本不足时保留仅提示模式，不根据少数成功案例宣布提升。
+- `& $python scripts/check_events.py --first-seed 0 --games 60` 用四个本地座位的增量事件还原手牌。与引擎不一致时直接报出种子、座位和操作时点。
+- `& $python scripts/check_calls.py --seeds 150 --first-seed 0 --steps 145` 核对吃碰后的食替与所有候选舍牌。
+- `& $python scripts/check_reactions.py --seeds 250 --first-seed 0 --steps 145` 在引擎副本执行建议的吃碰组合和后续舍牌。改用 `--seeds 4 --steps 2000` 检查南场。可加 `--output reports/reactions.json` 写出摘要。
+- `& $python scripts/bench_model.py --help` 查看真实推理及编码压力测试参数。动作输出和模型前向时延分别验收。
+- 运行策略对照时固定种子组、试验版本、PT 配置及对手，命令见[实测方案](../docs/field-test.md)。模型意外降级会终止评测。
+- 对真实共享行为的最终检验使用允许辅助的测试牌桌。逐项检查初始 13 张、摸入第 14 张、悬停、手切与摸切、鸣牌后的较短手牌、窗口缩放、停止共享、重开和网络超时。不要把浏览器模拟流当作实际游戏连接证明。
 
-历史复盘能检验输入、规则和实战分歧。替代打法的收益需要另做比较实验。与模型一致率只能描述打法相似程度。
+## 本地图像回归
+
+[默认牌面清单](fixtures/vision/default/verified.csv) 和 [猫咪牌面清单](fixtures/vision/cat/verified.csv) 记录公开来源、标注及校验值，不含图片或私人样本。将清单复制到本地样本目录并按 `filename` 放入可使用的对应图像，再执行命令。脚本只读取本地文件，不联网。下载内容可能随来源变化，哈希不符应暂停比较。
+
+```powershell
+& $python scripts/bench_vision.py reports/vision-research/samples --verify-sha256 --width 1440 --top 0.72 --repeat 3 --output reports/default.json
+& $python scripts/bench_vision.py reports/vision-research/cat-samples --image-root reports/vision-research --verify-sha256 --width 1440 --top 0.72 --repeat 3 --output reports/cat.json
+```
+
+桌面测试使用[公开来源清单](fixtures/vision/table/sources.csv)。按清单的相对路径准备本地图片。缺少额外风位图片时可省略 `--extra`。
+
+```powershell
+& $python scripts/bench_rivers.py reports/vision-research/samples --widths 0 720 960 1280 1440 1920
+& $python scripts/bench_indicators.py reports/vision-research
+& $python scripts/bench_riichi_marks.py reports/vision-research
+& $python scripts/bench_melds.py reports/vision-research
+& $python scripts/bench_prompts.py reports/vision-research
+& $python scripts/bench_winds.py reports/vision-research --extra
+```
+
+`hand` 为按屏幕顺序记录的立牌，`draw` 为单独摸入牌，可空。`0` 表示赤五，`1z` 至 `7z` 依次为东南西北白发中。两列同时为空表示不应出建议的负例。报告分别统计整手完全匹配、应该给出建议时的覆盖、错误建议和静态帧处理耗时。一次截图重复计时不增加样本量。更新用例时先保存最小合成复现，不提交用户实战截图。
