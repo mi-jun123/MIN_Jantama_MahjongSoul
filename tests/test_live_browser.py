@@ -778,12 +778,17 @@ def test_melds_require_two_consecutive_live_frames_and_discard_late_results(side
     assert not {"建议打 三筒", "建议打 六筒"}.intersection(page.evaluate("capture.shown"))
 
 
-def test_screenshot_melds_are_single_frame_and_never_used_without_opt_in(sidebar, base_url):
+@pytest.mark.parametrize("stalled_encoder", [False, True])
+def test_screenshot_melds_are_single_frame_and_never_used_without_opt_in(
+    sidebar, base_url, stalled_encoder
+):
     page = sidebar
     data = page.request.post(base_url + "api/live/hand", data={"hand": AFTER_CHI}).json()
     data["detected_melds"] = ["3p", "4p", "5pr"]
     page.evaluate("v => capture.ready = v", data)
     image = base64.b64decode(page.evaluate("capture.png()"))
+    if stalled_encoder:
+        page.evaluate("HTMLCanvasElement.prototype.toBlob = function() {}")
     page.locator("#image-file").set_input_files(
         {"name": "mock.png", "mimeType": "image/png", "buffer": image}
     )
@@ -793,6 +798,9 @@ def test_screenshot_melds_are_single_frame_and_never_used_without_opt_in(sidebar
     page.locator("#table-auto").check()
     page.locator('#table-section[data-used="true"]').wait_for()
     assert page.evaluate("capture.contexts.at(-1).context") == {"melds": data["detected_melds"]}
+    page.wait_for_function("capture.masks.length === 1")
+    assert page.evaluate("capture.masks[0][0]") == "image/jpeg"
+    assert page.evaluate("capture.calls") == 2
     page.locator("#edit-table").click()
     assert page.locator("#meld-input").input_value() == "340p"
     page.locator("#cancel-table").click()

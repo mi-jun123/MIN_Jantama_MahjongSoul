@@ -1,7 +1,7 @@
 """Optional, per-request public table observations for the live sidebar."""
 
 from collections import Counter
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -11,6 +11,7 @@ from .game import tile_name
 _FACES = tuple(KINDS)
 _SEATS = ("本人", "下家", "对家", "上家")
 River = Annotated[list[str], Field(max_length=136)]
+Wind = Literal["E", "S", "W", "N"]
 
 
 def _fits_melds(tiles: list[str], slots: int) -> bool:
@@ -45,6 +46,8 @@ class TableContext(BaseModel):
     rivers: list[River] = Field(default_factory=lambda: [[], [], [], []], min_length=4, max_length=4)
     riichi: list[bool] = Field(default_factory=lambda: [False] * 4, min_length=4, max_length=4)
     melds: list[str] = Field(default_factory=list, max_length=16)
+    seat_wind: Wind | None = None
+    round_wind: Wind | None = None
 
     @property
     def visible(self) -> list[str]:

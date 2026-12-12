@@ -17,8 +17,10 @@ def inspect_table(data: bytes) -> dict:
 
         from .faces import references
         from .indicators import read_indicators
+        from .prompts import read_offer_evidence
         from .riichi_marks import read_riichi_marks
-        from .rivers import read_rivers
+        from .rivers import read_river_slots
+        from .winds import read_winds
     except ImportError as exc:
         raise VisionUnavailable("未安装桌面识别依赖，请运行 setup.cmd 或手动校正。") from exc
     try:
@@ -35,12 +37,13 @@ def inspect_table(data: bytes) -> dict:
     if references() is None:
         raise VisionUnavailable("请先安装识别特征或手动补录桌况。")
 
-    rivers, horizontal = read_rivers(image)
+    rivers, horizontal, slots = read_river_slots(image)
     marks = read_riichi_marks(image)
     context = TableContext(
         indicators=read_indicators(image),
         rivers=rivers,
         riichi=[a or b for a, b in zip(marks, horizontal, strict=True)],
+        **read_winds(image),
     )
     note = "只计入认出的河牌，立直请核对。"
     try:
@@ -48,10 +51,20 @@ def inspect_table(data: bytes) -> dict:
     except ValueError:
         context.rivers = [[], [], [], []]
         context.riichi = marks
+        slots = None
         note = "可见牌数量冲突，已忽略牌河。"
-    usable = bool(context.visible or any(context.riichi))
-    return {
-        "context": context.model_dump() if usable else None,
+    usable = bool(context.visible or any(context.riichi) or context.round_wind or context.seat_wind)
+    response = {
+        "context": context.model_dump(exclude_none=True) if usable else None,
         "note": note if usable else "未确认桌况，当前只用手牌。",
-        "ms": round((perf_counter() - started) * 1000, 1),
     }
+    if usable and slots is not None:
+        response["river_slots"] = slots
+    if any(context.rivers[1:]):
+        offer, glow = read_offer_evidence(image, context.rivers)
+        if offer:
+            response["offer"] = offer
+        elif glow:
+            response["glow"] = glow
+    response["ms"] = round((perf_counter() - started) * 1000, 1)
+    return response

@@ -1,6 +1,7 @@
 // The stream stays in this browser. Only the selected band goes to loopback.
 // Every switch invalidates in-flight responses, even if an old fetch finishes later.
 import { createTable } from './live-table.js';
+import { jpeg } from './live-jpeg.js';
 
 const initial = {
   source: 'idle', sharing: false, status: 'idle', hand: [], candidates: [], note: '', ms: null,
@@ -169,6 +170,13 @@ export function createSource({canvas, onState, onTable = () => {}}) {
   thumb.width = thumbWidth;
   thumb.height = thumbHeight;
   const pixels = thumb.getContext('2d', {alpha: false, willReadFrequently: true});
+  // Monitor the action buttons inside the existing selected hand strip.
+  // A prompt can appear while all thirteen upright tiles remain unchanged.
+  const buttons = document.createElement('canvas');
+  buttons.width = 88;
+  buttons.height = 12;
+  const buttonPixels = buttons.getContext('2d', {willReadFrequently: true});
+  let lastButtons = null, lastPrompt = '';
   let stream = null, still = null, timer = null;
   let epoch = 0, controller = null, previous = '', paused = false;
   let top = 0.72, bottom = 1, source = 'idle', lastTime = -1, lastFrame = 0;
@@ -203,13 +211,20 @@ export function createSource({canvas, onState, onTable = () => {}}) {
     timer = null;
   }
 
-  function invalidate() {
+  function invalidate(sameView = false) {
     epoch++;
-    table.reset();
-    clearHistory();
+    table.reset(sameView);
+    // A cancelled edit cannot undo an already confirmed call. Retain only
+    // the restricted result for this exact ordered hand until its original
+    // deadline. Never infer a draw or a new call across a capture pause.
+    if (sameView && callPrior && callResult && historyUntil > performance.now()) {
+      waitingHand = extra = null;
+    } else clearHistory();
     cancelSample();
     controller?.abort();
     baseline = null;
+    lastButtons = null;
+    lastPrompt = '';
     revision = frame = sent = recheckAt = expiresAt = retryAt = lastReview = 0;
     busy = false;
     previous = '';
@@ -256,7 +271,24 @@ export function createSource({canvas, onState, onTable = () => {}}) {
     }
     const tail = rowOnly ? 0 : Math.max(0, targetHeight - Math.round(height * scale * 0.15));
     pixels.drawImage(canvas, 0, tail, targetWidth, targetHeight - tail, 0, 0, thumb.width, thumb.height);
-    return {snapshot: pixels.getImageData(0, 0, thumb.width, thumb.height).data, bounds};
+    let buttonChange = false;
+    if (!rowOnly && from <= 0.72 && to >= 0.82) {
+      const startY = (0.72 - from) / (to - from) * targetHeight;
+      buttonPixels.drawImage(canvas, targetWidth * 0.30, startY,
+        targetWidth * 0.46, targetHeight * 0.10 / (to - from), 0, 0, buttons.width, buttons.height);
+      const strip = buttonPixels.getImageData(0, 0, buttons.width, buttons.height).data;
+      if (lastButtons) {
+        let changes = 0;
+        for (let i = 0; i < strip.length; i += 4) {
+          if (changedPixel(strip, lastButtons, i, i) && ++changes >= 48) {
+            buttonChange = true;
+            break;
+          }
+        }
+      }
+      lastButtons = strip;
+    }
+    return {snapshot: pixels.getImageData(0, 0, thumb.width, thumb.height).data, bounds, buttonChange};
   }
 
   async function call(kind, body, token, hand = []) {
@@ -306,17 +338,27 @@ export function createSource({canvas, onState, onTable = () => {}}) {
     if (!['ready', 'complete', 'waiting'].includes(state.status)) {
       table.readMelds(state);
       previous = '';
+      lastPrompt = '';
       if (state.status !== 'checking') clearHistory();
       else if (historyUntil) recheckAt = now + 200;
       emit(state);
       return;
     }
     const key = state.hand.join(',');
-    if (table.needsFrame(key)) {
+    const prompt = (state.prompts || []).join(',');
+    // Re-read the highlighted discard for a new prompt even if the hand is unchanged.
+    if (table.needsFrame(key, prompt, state.status === 'waiting')) {
       table.inspect(video, contentBounds(video, video.videoWidth, video.videoHeight, probe));
     }
     const confirmed = previous === key;
     previous = key;
+    const confirmedPrompt = confirmed && prompt === lastPrompt;
+    lastPrompt = prompt;
+    if (prompt && !confirmedPrompt) recheckAt = 0;
+    if (state.status === 'waiting' && (table.enabled || prompt)) {
+      recheckAt = Math.min(recheckAt, now + (prompt ? 105 : 420));
+    }
+    if (!confirmedPrompt && !state.prompts?.includes('win')) state = {...state, prompts: undefined};
     const confirmingMelds = table.readMelds(state, melds);
     if (!confirmed || confirmingMelds) recheckAt = 0;
     if (state.status === 'waiting') {
@@ -328,7 +370,7 @@ export function createSource({canvas, onState, onTable = () => {}}) {
         waitingHand = state.hand;
         historyUntil = now + 2 * recheckPeriod;
       }
-      emit(state, null, confirmed);
+      emit({...state, confirmed}, null, confirmed);
       return;
     }
     if (!confirmed) {
@@ -354,7 +396,7 @@ export function createSource({canvas, onState, onTable = () => {}}) {
     }
     // Repeated reads of the same ordered hand (including a hover) must reuse
     // the restricted candidate list until the next turn or source reset.
-    const result = callResult || state;
+    const result = callResult ? {...callResult, prompts: state.prompts} : state;
     historyUntil = performance.now() + 2 * recheckPeriod;
     expiresAt = performance.now() + staleAfter;
     emit({...result, added: extra, ms: state.ms}, callPrior);
@@ -368,7 +410,12 @@ export function createSource({canvas, onState, onTable = () => {}}) {
     sent = frame;
     const captured = revision;
     try {
-      const data = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.94));
+      const data = await jpeg(canvas, () => {
+        if (token !== epoch || captured !== revision) return false;
+        // The preview can advance during encoding. Count a retried frame
+        // only once towards the two independent observations.
+        sent = frame;
+      });
       if (token !== epoch || captured !== revision) return;
       if (!data) throw new Error();
       const response = await call('frame', data, token);
@@ -377,7 +424,7 @@ export function createSource({canvas, onState, onTable = () => {}}) {
       if (stream) await acceptLive(state, melds, token, captured);
       else {
         table.readMelds(state, melds, true);
-        emit(state);
+        emit(state, null, state.status === 'waiting');
       }
     } catch {
       if (token === epoch) {
@@ -433,8 +480,19 @@ export function createSource({canvas, onState, onTable = () => {}}) {
       }
       lastTime = stamp;
       lastFrame = started;
-      const {snapshot, bounds} = draw(video, video.videoWidth, video.videoHeight);
+      const {snapshot, bounds, buttonChange} = draw(video, video.videoWidth, video.videoHeight);
       frame++;
+      if (buttonChange) {
+        recheckAt = 0;
+        // Invalidate a pending reaction before the network reply can repaint
+        // a previous call. Do not blank the hand or the table while checking.
+        if (display.status === 'waiting' && display.prompts?.length) {
+          revision++;
+          lastPrompt = '';
+          table.invalidateOffer();
+          emit({...display, call_advice: undefined, prompts: undefined});
+        }
+      }
       const change = handChange(snapshot, baseline);
       if (change !== 'same') {
         baseline = snapshot;
@@ -452,7 +510,7 @@ export function createSource({canvas, onState, onTable = () => {}}) {
         // Remove an actionable discard immediately. A waiting hand has
         // no such action to revoke. Only a new recognised hand invalidates
         // the separate table reading (see needsFrame), not every pixel.
-        if (started >= retryAt && display.status !== 'waiting') {
+        if (started >= retryAt && (display.status !== 'waiting' || display.prompts?.length)) {
           emit({status: 'checking', message: loading, hand: display.hand});
         }
       }
@@ -507,7 +565,7 @@ export function createSource({canvas, onState, onTable = () => {}}) {
       track.addEventListener('ended', () => { if (selected === stream) stop(); });
       track.addEventListener('mute', () => {
         if (selected === stream && !paused) {
-          invalidate();
+          invalidate(true);
           emit({status: 'checking', message: '共享画面暂停，等待新画面。'});
           sample(epoch);
         }
@@ -545,7 +603,7 @@ export function createSource({canvas, onState, onTable = () => {}}) {
 
   function pause() {
     if (!stream) return;
-    invalidate();
+    invalidate(true);
     paused = true;
   }
 
@@ -561,7 +619,7 @@ export function createSource({canvas, onState, onTable = () => {}}) {
 
   function resume() {
     if (!stream) return;
-    invalidate();
+    invalidate(source === 'live');
     paused = false;
     source = 'live';
     emit({status: 'checking', message: loading});
@@ -573,7 +631,7 @@ export function createSource({canvas, onState, onTable = () => {}}) {
     top = from;
     bottom = to;
     if (paused || (!stream && !still)) return;
-    invalidate();
+    invalidate(true);
     emit({status: 'checking', message: loading});
     if (stream) sample(epoch);
     else {
@@ -583,6 +641,8 @@ export function createSource({canvas, onState, onTable = () => {}}) {
   }
 
   function setTable(enabled) {
+    lastButtons = null;
+    lastPrompt = '';
     table.enable(enabled);
     if (enabled && stream) recheckAt = 0;
     if (enabled && still && source === 'image') {

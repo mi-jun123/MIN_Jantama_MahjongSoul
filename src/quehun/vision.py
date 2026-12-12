@@ -20,6 +20,7 @@ class Reading:
     tiles: list[str]
     issue: str = ""
     detected_melds: list[str] = field(default_factory=list)
+    prompts: list[str] = field(default_factory=list)
 
 
 class VisionUnavailable(Exception):
@@ -150,10 +151,13 @@ def recognize(data: bytes) -> Reading:
         reading = _read_row(image, boxes, CLASS_NAMES)
     # Fixed sets, if visible, are separate evidence. Never append them to
     # the ordered upright tiles or apply them to an unconfirmed frame.
-    if not reading.issue and len(reading.tiles) in (1, 2, 4, 5, 7, 8, 10, 11):
+    if reading.issue or not reading.tiles:
+        return reading
+    from .prompts import read_prompts
+
+    melds = []
+    if len(reading.tiles) in (1, 2, 4, 5, 7, 8, 10, 11):
         from .melds import read_melds
 
         melds = read_melds(image, len(reading.tiles))
-        if melds:
-            return Reading(reading.tiles, detected_melds=melds)
-    return reading
+    return Reading(reading.tiles, detected_melds=melds, prompts=read_prompts(image))

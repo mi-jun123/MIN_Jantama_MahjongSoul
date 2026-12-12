@@ -1,5 +1,7 @@
 import { setupTiles, tile, tileName } from './tiles.js';
 import { createSource } from './live-source.js';
+import { createCallEditor, describeCall } from './live-calls.js';
+import { createPlanner, describePlan, callFaces, showPlanFaces } from './live-plan.js';
 
 const panel = document.getElementById('live-panel');
 const get = id => panel.querySelector('#' + id);
@@ -23,6 +25,15 @@ let tableHand = '';
 setupTiles();
 // The tile symbols must travel with the sidebar into the floating document.
 panel.prepend(document.querySelector('.symbols'));
+const planner = createPlanner(renderGuidance);
+const callEditor = createCallEditor({
+  get, decode, encode, winds: correctedWinds, refresh: renderGuidance,
+  finish: () => { hideTableEditor(); revealResult(); },
+});
+
+function revealResult() {
+  if (panel.ownerDocument.defaultView.scrollY > 0) panel.scrollIntoView({block: 'start'});
+}
 
 function showText(id, text) {
   const node = get(id);
@@ -74,6 +85,9 @@ function showHand(hand, suggested = -1) {
 }
 
 function improvements(node, candidate) {
+  const key = JSON.stringify(candidate.improvements);
+  if (node.dataset.improvements === key) return;
+  node.dataset.improvements = key;
   node.innerHTML = candidate.improvements.map(item =>
     `<span>${tile(item.tile)}<small>×${Number(item.count)}</small></span>`
   ).join('');
@@ -85,42 +99,56 @@ function renderChoices(candidates) {
   if (signature === paintedChoices) return;
   paintedChoices = signature;
   const [best, ...others] = candidates;
-  get('choices').hidden = !best;
-  const alternatives = get('alternatives');
-  alternatives.replaceChildren();
-  if (!best) return;
-  const first = get('improvements');
-  first.querySelector('summary').textContent = `进张明细 · ${best.improvements.length} 种`;
-  improvements(first.querySelector('.tiles'), best);
-  for (const candidate of others) {
-    const details = alternatives.ownerDocument.createElement('details');
-    details.innerHTML = `<summary><span>备选</span>${tile(candidate.tile)}<b></b><span></span></summary>
-      <div class="tiles"></div><p></p>`;
-    const stage = candidate.shanten === 0 ? '听牌' : `${candidate.shanten} 向听`;
-    details.querySelector('b').textContent = tileName(candidate.tile);
-    details.querySelector('summary span:last-child').textContent = `${stage} · 进张 ${candidate.ukeire} 张`;
-    improvements(details.querySelector('.tiles'), candidate);
-    details.querySelector('p').textContent = candidate.reason;
-    alternatives.append(details);
+  const choices = get('choices'), alternatives = get('alternatives'), first = get('improvements');
+  if (choices.hidden !== !best) choices.hidden = !best;
+  if (!best) {
+    alternatives.replaceChildren();
+    first.open = false;
+    return;
   }
+  const text = (node, value) => { if (node.textContent !== value) node.textContent = value; };
+  text(first.querySelector('summary'), `进张明细 · ${best.improvements.length} 种`);
+  improvements(first.querySelector('.tiles'), best);
+
+  // Preserve expansion, focus and SVGs when a fresh table mask changes only
+  // the number of unseen tiles. A different candidate gets its own row.
+  const previous = new Map([...alternatives.children].map(node => [node.dataset.code, node]));
+  others.forEach((candidate, i) => {
+    let details = previous.get(candidate.tile);
+    if (!details) {
+      details = alternatives.ownerDocument.createElement('details');
+      details.dataset.code = candidate.tile;
+      details.innerHTML = `<summary><span>备选</span>${tile(candidate.tile)}<b></b><span></span></summary>
+        <div class="tiles"></div><p></p>`;
+      text(details.querySelector('b'), tileName(candidate.tile));
+    }
+    previous.delete(candidate.tile);
+    const stage = candidate.shanten === 0 ? '听牌' : `${candidate.shanten} 向听`;
+    text(details.querySelector('summary span:last-child'), `${stage} · 进张 ${candidate.ukeire} 张`);
+    improvements(details.querySelector('.tiles'), candidate);
+    text(details.querySelector('p'), candidate.reason);
+    const at = alternatives.children[i];
+    if (at !== details) alternatives.insertBefore(details, at || null);
+  });
+  for (const node of previous.values()) node.remove();
 }
 
 function render(state) {
   current = state;
-  const {source, sharing, status, hand, candidates, message, note} = state;
+  const {source, sharing, status, hand, candidates, note} = state;
   const live = sharing && source === 'live';
   const manual = source === 'manual';
   const connecting = status === 'connecting';
-  const best = !editing && status === 'ready' && candidates[0];
+  const win = state.prompts?.includes('win');
+  const best = !editing && !win && status === 'ready' && candidates[0];
   const modes = {idle: '未共享', image: '截图', manual: '手动', live: '直播中'};
   panel.dataset.mode = editing ? 'edit' : source;
   panel.dataset.status = editing ? 'edit' : status;
   showText('source-label', editing ? '校正中' : connecting ? '连接中' : modes[source]);
-  get('share').hidden = sharing || editing;
-  get('share').disabled = connecting;
+  get('share').hidden = sharing;
+  get('share').disabled = connecting || editing;
   get('stop').hidden = !sharing;
-  get('upload').hidden = editing;
-  get('upload').disabled = connecting;
+  get('upload').disabled = connecting || editing;
   get('upload').title = sharing ? '导入截图将停止当前共享' : '选择本机牌桌截图';
   get('resume').hidden = !sharing || live || editing;
   get('edit').hidden = editing;
@@ -135,23 +163,19 @@ function render(state) {
     showText('best', '建议打 ' + tileName(best.tile));
     const delta = live && state.added ? ` · 新增${tileName(state.added)}` : '';
     showText('stats', `从左数第 ${best.index + 1} 张${delta}`);
-  } else {
+  } else if (get('best-tile').firstChild) {
     get('best-tile').replaceChildren();
     delete get('best-tile').dataset.code;
     showText('best', '');
     showText('stats', '');
   }
-  let title = connecting && (sharing || source === 'image') ? '正在读取画面' : names[status];
-  if (status === 'checking' && message?.includes('本人已立直')) title = '本人已立直';
-  if (state.selfBlocked) title = '请核对立直';
-  showText('headline', editing ? '手动校正' : best ? '' : title || '等待手牌');
-  const prompt = sharing ? '自动分析已暂停，确认后需手动恢复直播。' : '只录入手中的牌，不含已固定的面子。';
-  const restriction = state.call_limits?.length
-    ? '食替禁打 ' + state.call_limits.map(tileName).join('、') : '';
-  const alert = sharing && manual ? '自动分析已暂停。' : restriction;
-  const hint = message || (status === 'idle' ? intro : '');
-  showText('message', editing ? prompt : best ? alert : hint);
   showText('reason', best && best.reason);
+  const reach = best && state.riichi_advice;
+  const recommendation = {riichi: '建议立直', hold: '暂缓立直', check: '核对立直'};
+  const conditional = state.prompts?.includes('riichi') ? '' : '（以游戏按钮为准）';
+  const detail = reach && (reach.action === 'riichi' ? '先核对振听和对手立直。'
+    : reach.reason.replace('仅在游戏允许立直时参考。', ''));
+  showText('riichi-hint', reach && recommendation[reach.action] + conditional + ' · ' + detail);
   showText('note', !editing && (status !== 'complete' || state.context_used || note?.includes('食替')) && note);
   renderChoices(best ? candidates : []);
   if (!editing) showHand(hand, best ? best.index : -1);
@@ -162,6 +186,44 @@ function render(state) {
   get('band-settings').hidden = editing || !preview || manual;
   if (source === 'idle' || connecting) hideTableEditor();
   renderTable(table);
+}
+
+function renderGuidance() {
+  const {source, status, sharing, prompts, message, call_limits: limits} = current;
+  const response = callEditor.result || current.call_advice;
+  const locked = table.ownLocked || table.context?.riichi?.[0];
+  const plan = planner.update(current, table, !editing && !response);
+  const best = !get('answer').hidden;
+  let title = names[status], hint = message || (status === 'idle' ? intro : ''), faces = null;
+  if (status === 'connecting' && (sharing || source === 'image')) title = '正在读取画面';
+  if (status === 'checking' && message?.includes('本人已立直')) title = '本人已立直';
+  if (current.selfBlocked) title = '请核对立直';
+  if (editing) {
+    title = '手动校正';
+    hint = sharing ? '自动分析已暂停，确认后需手动恢复直播。' : '只录入手中的牌，不含已固定的面子。';
+  } else if (prompts?.includes('win')) {
+    title = '优先核对和牌';
+    hint = '画面中有和牌提示，请先看游戏允许的和牌动作。';
+  } else if (best) {
+    title = hint = '';
+    if (limits?.length) hint = '食替禁打 ' + limits.map(tileName).join('、');
+    if (sharing && source === 'manual') hint = '自动分析已暂停。';
+  } else if (status === 'waiting' && locked) {
+    title = '本人已立直';
+    hint = '保留听牌，留意和牌提示。';
+  } else if (status === 'waiting' && response) {
+    [title, hint] = describeCall(response);
+    faces = callFaces(response);
+    if (callEditor.result) hint = '手动核对 · ' + hint;
+  } else if (plan) {
+    [title, hint, faces] = describePlan(plan, prompts);
+  } else if (status === 'waiting' && prompts?.some(p => p === 'chi' || p === 'pon')) {
+    title = '正在核对来牌';
+    hint = table.enabled ? '自动比对按钮和最新舍牌。' : '开启桌面分析后可核对舍牌来源。';
+  }
+  showText('headline', title);
+  showText('message', hint);
+  showPlanFaces(get('plan-faces'), hint?.length <= 34 && title?.length <= 12 ? faces : null);
 }
 
 const source = createSource({canvas: get('preview'), onState: render, onTable: renderTable});
@@ -252,6 +314,8 @@ function showIndicators(codes) {
 
 function renderTable(data) {
   table = data;
+  callEditor.update(current, data, editing);
+  renderGuidance();
   const {enabled, manual, used, context, note, tableMs} = data;
   const times = [];
   if (Number.isFinite(current.ms)) times.push(`手牌 ${Math.round(current.ms)} ms`);
@@ -263,18 +327,22 @@ function renderTable(data) {
   if (get('table-auto').checked !== enabled) get('table-auto').checked = enabled;
   if (get('clear-table').hidden !== !manual) get('clear-table').hidden = !manual;
   const edit = get('edit-table');
-  const disabled = !canApplyTable() && !context;
+  const canCorrect = !get('judge-call').hidden;
+  const disabled = !canApplyTable() && !context && !canCorrect;
   if (edit.disabled !== disabled) edit.disabled = disabled;
   const title = disabled ? '请先录入或识别出牌手牌' : '查看或校正当前桌况';
   if (edit.title !== title) edit.title = title;
-  showText('edit-table', context ? '查看校正' : '手动补录');
+  showText('edit-table', context || canCorrect ? '查看校正' : '手动补录');
   let label = '仅手牌';
   if (enabled) label = ['image', 'live'].includes(current.source) ? '识别中' : '待共享';
   if (context) label = used ? '已计入' : current.status === 'waiting' ? '已读取' : '待核对';
   if (note && !context) label = '仅手牌';
   if (manual) label = used ? '手动已计入' : '手动校正';
   showText('table-state', label);
-  showText('table-hint', note);
+  const winds = [context?.round_wind && tileName(context.round_wind) + '场',
+    context?.seat_wind && '自风' + tileName(context.seat_wind)].filter(Boolean);
+  const reminder = winds.length && note === '只计入认出的河牌，立直请核对。' ? '请核对牌河与立直。' : note;
+  showText('table-hint', [...winds, reminder].filter(Boolean).join(' · '));
   if (get('table-privacy').hidden !== manual) get('table-privacy').hidden = manual;
   if (get('table-facts').hidden !== !context) get('table-facts').hidden = !context;
   showIndicators(context ? context.indicators || [] : null);
@@ -297,6 +365,17 @@ function renderTable(data) {
   }
 }
 
+for (const field of ['round-wind', 'seat-wind']) {
+  const select = get(field);
+  select.add(new Option('未知', ''));
+  for (const code of 'ESWN') select.add(new Option(tileName(code), code));
+}
+
+function correctedWinds() {
+  const round = get('round-wind').value, seat = get('seat-wind').value;
+  return {...(round && {round_wind: round}), ...(seat && {seat_wind: seat})};
+}
+
 seats.forEach((seat, i) => {
   get('rivers').insertAdjacentHTML('beforeend', `<div class="river">
     <label>${seat}牌河<input id="river-${i}" type="text" maxlength="320"></label>
@@ -310,6 +389,8 @@ for (const field of get('table-editor').querySelectorAll('input[type=text]')) {
 }
 
 function hideTableEditor() {
+  if (get('table-editor').hidden) return;
+  if (!get('call-editor').hidden) callEditor.clear();
   get('table-editor').reset();
   get('table-editor').hidden = true;
   get('edit-table').setAttribute('aria-expanded', 'false');
@@ -330,6 +411,8 @@ get('edit-table').addEventListener('click', () => {
   const data = table.context || {};
   get('indicator-input').value = encode(data.indicators || []);
   get('meld-input').value = encode(data.melds || []);
+  get('round-wind').value = data.round_wind || '';
+  get('seat-wind').value = data.seat_wind || '';
   seats.forEach((_, i) => {
     get(`river-${i}`).value = encode(data.rivers?.[i] || []);
     get(`riichi-${i}`).checked = Boolean(data.riichi?.[i]);
@@ -338,7 +421,10 @@ get('edit-table').addEventListener('click', () => {
   get('edit-table').setAttribute('aria-expanded', 'true');
   renderTable(table);
 });
-get('cancel-table').addEventListener('click', hideTableEditor);
+get('cancel-table').addEventListener('click', () => {
+  hideTableEditor();
+  revealResult();
+});
 get('table-editor').addEventListener('submit', event => {
   event.preventDefault();
   try {
@@ -346,17 +432,19 @@ get('table-editor').addEventListener('submit', event => {
     const melds = decode(get('meld-input').value);
     const rivers = seats.map((_, i) => decode(get(`river-${i}`).value));
     const riichi = seats.map((_, i) => get(`riichi-${i}`).checked);
+    const winds = correctedWinds();
     if (indicators.length > 5) throw Error('宝牌指示牌最多 5 张。');
     if (melds.length > 16) throw Error('本人副露最多 16 张。');
     if (rivers.some(row => row.length > 136)) throw Error('河牌过多，请检查牌谱。');
-    if (!indicators.length && !melds.length && !rivers.some(row => row.length) && !riichi.some(Boolean)) {
+    if (!indicators.length && !melds.length && !rivers.some(row => row.length) &&
+        !riichi.some(Boolean) && !Object.keys(winds).length) {
       throw Error('请至少填写一项桌况。');
     }
-    if (!source.applyTable({indicators, melds, rivers, riichi}, tableHand)) {
+    if (!source.applyTable({indicators, melds, rivers, riichi, ...winds}, tableHand)) {
       throw Error('手牌已变化，请重新打开校正。');
     }
     hideTableEditor();
-    panel.scrollIntoView({block: 'start'});
+    revealResult();
   } catch (error) {
     showText('table-error', error.message);
   }
@@ -416,8 +504,9 @@ get('edit').addEventListener('click', () => beginEdit());
 get('cancel-edit').addEventListener('click', () => {
   editing = false;
   selected = -1;
-  render(current);
   if (current.sharing && current.source === 'live') source.resume();
+  render(current);
+  revealResult();
 });
 input.addEventListener('input', () => {
   selected = -1;
@@ -444,7 +533,7 @@ get('editor').addEventListener('submit', event => {
   editing = false;
   selected = -1;
   source.manual([...draft]);
-  panel.scrollIntoView({block: 'start'});
+  revealResult();
 });
 
 function appendOption(code) {
@@ -481,6 +570,7 @@ const detached = document.getElementById('detached');
 function dock() {
   if (!pipWindow) return;
   document.body.prepend(panel);
+  callEditor.relocate();
   source.relocate();
   detached.hidden = true;
   get('pin').querySelector('span').textContent = '置顶';

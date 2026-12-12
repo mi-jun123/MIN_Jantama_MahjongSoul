@@ -1,13 +1,17 @@
 """Local, stateless recommendation API for a user-selected tab or manual correction."""
 
 from time import perf_counter
+from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.concurrency import run_in_threadpool
 
+from .call_plan import plan_calls
+from .calls import advise_call
 from .context import TableContext
 from .hand import analyze_hand, validate_observation, validate_waiting_hand
+from .reach import advise_riichi
 from .vision import MAX_BYTES, Reading, VisionUnavailable, recognize
 
 router = APIRouter(prefix="/api/live")
@@ -18,6 +22,21 @@ class Hand(BaseModel):
     hand: list[str] = Field(min_length=1, max_length=14)
     previous: list[str] | None = Field(default=None, max_length=14)
     context: TableContext | None = None
+
+
+class Plan(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+    hand: list[str] = Field(min_length=1, max_length=13)
+    context: TableContext | None = None
+
+
+class Call(Plan):
+    seat: int = Field(ge=1, le=3)
+    offered: str = Field(pattern=r"^(?:[1-9][mps]|5[mps]r|[ESWNPFC])$")
+    in_river: bool = False
+    available: list[Literal["chi", "pon", "win"]] | None = Field(
+        default=None, min_length=1, max_length=3
+    )
 
 
 def evaluate(
@@ -54,6 +73,14 @@ def evaluate(
                 }[reply["status"]]
         except ValueError as exc:
             reply.update(status="checking", message=str(exc))
+    if reading.prompts and reply["status"] != "checking":
+        reply["prompts"] = reading.prompts
+        if "win" in reading.prompts and reply["status"] == "ready":
+            reply.update(status="checking", candidates=[], message="画面中有和牌提示，先核对和牌。")
+    if reply["status"] == "ready" and "win" not in reading.prompts:
+        reach = advise_riichi(hand, reply["candidates"][0], context)
+        if reach:
+            reply["riichi_advice"] = reach
     if reading.detected_melds and reply["status"] != "checking":
         # A bad meld reading must never invalidate an otherwise sound hand.
         # The browser chooses whether to include it in a subsequent decision.
@@ -71,6 +98,51 @@ def evaluate(
 @router.post("/hand")
 def hand(entry: Hand):
     return evaluate(Reading(entry.hand), perf_counter(), entry.previous, entry.context)
+
+
+@router.post("/plan")
+def plan(entry: Plan):
+    """Evaluate possible future calls without assuming any opponent has discarded."""
+    started = perf_counter()
+    try:
+        result = plan_calls(entry.hand, entry.context)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    return {**result, "ms": round(1000 * (perf_counter() - started), 1)}
+
+
+@router.post("/call")
+def call(entry: Call):
+    """Analyse one offered discard. No history survives this request."""
+    started = perf_counter()
+    context = entry.context
+    try:
+        validate_waiting_hand(entry.hand)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    if entry.in_river:
+        if not context or context.rivers[entry.seat][-1:] != [entry.offered]:
+            raise HTTPException(422, "来牌与该家最后读到的舍牌不符，请重新核对。")
+        context = context.model_copy(deep=True)
+        context.rivers[entry.seat].pop()
+    available = None if entry.available is None else set(entry.available)
+    if available and "win" in available:
+        # A higher-priority win prompt must never turn into a pass, even
+        # when the visible hand or the last discard is incomplete.
+        advice = {
+            "action": "check",
+            "offered": entry.offered,
+            "seat": entry.seat,
+            "consumed": [],
+            "discard": None,
+            "reason": "有和牌提示，请先核对荣和。",
+        }
+    else:
+        try:
+            advice = advise_call(entry.hand, entry.offered, entry.seat, context, available=available)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+    return {"advice": advice, "ms": round(1000 * (perf_counter() - started), 1)}
 
 
 def _frame(data: bytes):

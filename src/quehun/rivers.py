@@ -242,9 +242,16 @@ def _select(candidates):
     return result, sideways
 
 
-def read_rivers(image):
-    """Ordered subsets for each seat; gaps and undetected cells are not filled."""
+def read_river_slots(image):
+    """Keep original cell indices so a recovered face is not a new discard."""
     if image.size != (1440, 810) or faces.references() is None:
-        return [[], [], [], []], [False] * 4
+        return [[], [], [], []], [False] * 4, [[], [], [], []]
     rows, sideways = _select(_candidates(image))
-    return [[t for t in river if t] for river in rows], sideways
+    slots = [[i for i, t in enumerate(row) if t] for row in rows]
+    return [[t for t in river if t] for river in rows], sideways, slots
+
+
+def read_rivers(image):
+    """Ordered subsets for each seat. Unread cells are not filled."""
+    rivers, sideways, _ = read_river_slots(image)
+    return rivers, sideways

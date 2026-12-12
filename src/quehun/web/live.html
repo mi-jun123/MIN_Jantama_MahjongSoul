@@ -36,7 +36,9 @@
         </div>
         <h2 id="headline">等待共享牌桌</h2>
         <p id="message">先打开网页版雀魂，再共享它的标签页。支持默认牌面和猫咪牌面。</p>
+        <div id="plan-faces" aria-hidden="true" hidden></div>
         <p id="reason" hidden></p>
+        <p id="riichi-hint" hidden></p>
       </div>
       <div class="actions">
         <button id="share" type="button" class="gold">
@@ -46,7 +48,6 @@
           </svg>
           共享雀魂标签页
         </button>
-        <button id="resume" type="button" class="gold" hidden>恢复直播</button>
         <button id="stop" type="button" hidden>
           <svg viewBox="0 0 24 24" aria-hidden="true">
             <rect x="5" y="5" width="14" height="14" rx="2"/>
@@ -69,6 +70,7 @@
       <div class="row">
         <h2 id="hand-title">手牌</h2>
         <span id="hand-count"></span>
+        <button id="resume" type="button" class="gold" hidden>恢复直播</button>
         <button id="edit" type="button" class="plain">
           <svg viewBox="0 0 24 24" aria-hidden="true">
             <path d="m3 21 1-5 13-13 4 4-13 13-5 1Zm11-15 4 4M13 21h8"/>
@@ -117,10 +119,30 @@
       </div>
       <p id="table-hint" role="status" hidden></p>
       <form id="table-editor" hidden>
+        <button id="judge-call" type="button" class="plain" aria-controls="call-editor"
+          aria-expanded="false" hidden>校正来牌</button>
+        <section id="call-editor" aria-label="校正来牌" hidden>
+          <div class="row">
+            <label for="call-seat">谁打的</label>
+            <select id="call-seat">
+              <option value="3">上家</option>
+              <option value="2">对家</option>
+              <option value="1">下家</option>
+            </select>
+            <span>点选刚打出的牌</span>
+          </div>
+          <label id="call-sets" hidden>本人已有副露
+            <input id="call-melds" type="text" maxlength="64" placeholder="整组填写，如 444z">
+          </label>
+          <div id="call-options" aria-label="可核对的来牌"></div>
+          <p id="call-feedback" role="status"></p>
+        </section>
         <p>使用紧凑牌谱，m 万、p 筒、s 索、z 字牌、0 赤五。1–7z 依次为东南西北白发中。未知项留空。</p>
         <div class="table-fields">
           <label>宝牌指示牌<input id="indicator-input" type="text" placeholder="例如 4s" maxlength="22"></label>
           <label>本人副露<input id="meld-input" type="text" placeholder="含刚吃碰的牌" maxlength="64"></label>
+          <label>场风<select id="round-wind" aria-label="场风"></select></label>
+          <label>自风<select id="seat-wind" aria-label="自风"></select></label>
         </div>
         <div id="rivers"></div>
         <p>牌河不重复填写已被鸣走的牌。确认后停止自动桌面分析，补录仅用于当前手牌。</p>

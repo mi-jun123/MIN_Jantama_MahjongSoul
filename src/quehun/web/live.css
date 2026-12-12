@@ -1,5 +1,6 @@
 :root {
   color-scheme: dark;
+  scrollbar-gutter: stable;
   --ivory: #fbf2da;
   --gold: #efce8b;
   --mint: #91dec7;
@@ -66,13 +67,14 @@ button.plain {
 a { text-underline-offset: .3em; color: var(--muted); }
 :focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
 @media (hover: hover) {
-  button:not(:disabled):hover, a:hover, summary:hover { filter: brightness(1.14); }
-  button:not(.plain,.gold):enabled:hover { background: #e6fffa16; }
+  button:not(.plain,.gold):enabled:hover { background-color: #e6fffa16; }
+  button.plain:enabled:hover, a:hover, summary:hover { text-decoration: underline; text-underline-offset: 3px; }
+  button.gold:enabled:hover { border-color: var(--ivory); }
 }
 #live-panel, #detached {
   width: min(100%, 462px);
   margin-inline: auto;
-  background: linear-gradient(140deg, #203937, #152a2d 46%, #122428);
+  background: linear-gradient(140deg, #203937, #152a2d 360px, #122428 710px);
   padding: 0 15px 12px;
 }
 header { min-height: 58px; gap: 7px; }
@@ -102,6 +104,13 @@ header > img { width: 34px; }
 #pin-hint { font-size: 13px; margin-bottom: 10px; }
 .felt {
   position: relative;
+  /* Keep the control strip anchored through waiting, a decision and edits.
+     Allow longer alerts and enlarged text to take additional lines safely. */
+  --action-height: 38px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(126px, auto) var(--action-height);
+  row-gap: 10px;
   padding: 15px;
   border: 1px solid #b4986399;
   border-radius: 14px;
@@ -111,28 +120,93 @@ header > img { width: 34px; }
     url('cloth.svg'), #14695c;
   box-shadow: inset 0 0 0 3px #081e1b50, 0 9px 25px #07181924;
 }
+#recommendation { align-content: center; font-size: 13px; line-height: 1.42; }
 #headline { font: 700 20px/1.4 var(--serif); color: var(--ivory); letter-spacing: .06em; }
 #message, #reason { line-height: 1.65; margin-top: 6px; color: #e3eee4; }
 #message { font-size: 13px; }
+#plan-faces {
+  --pai: 22px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 0 3px;
+  color: var(--ivory);
+  font-size: 13px;
+}
+#plan-faces b { font-weight: 500; color: var(--gold); }
+#plan-faces b:not(:first-child) { margin-left: 8px; }
+@media (max-width: 319px) { #plan-faces { display: none; } }
+#riichi-hint { color: var(--gold); font-size: 13px; line-height: 1.55; margin-top: 4px; }
 #reason { font-size: 14px; text-wrap: pretty; }
 .actions { margin-top: 13px; gap: 9px; }
-.actions:not(:has(> :not([hidden]))) { display: none; }
+.actions:not(:has(> button:not([hidden]))) { display: none; }
 .actions button { flex: 1 0 auto; min-height: 38px; }
-#share { flex-grow: 2; }
+.felt > .actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  margin-top: 0;
+}
+.felt > .actions button { min-height: var(--action-height); }
 #stop { color: #ffdbbc; }
-.actions:has(#resume:not([hidden])) { gap: 6px; flex-wrap: wrap; }
-.actions:has(#resume:not([hidden])) svg { display: none; }
-#answer { gap: 17px; }
-#best-tile { --pai: 54px; padding: 0 1px 6px; }
+#answer { gap: 14px; margin-bottom: 4px; }
+#best-tile { --pai: 46px; padding: 0 1px 4px; }
 #best { font: 700 27px/1.4 var(--serif); letter-spacing: .05em; color: #fff0c0; }
 #stats { margin-top: 3px; color: #c6e6dc; font-size: 13px; }
 #answer:not([hidden]) + #headline + #message { color: var(--gold); }
-.hand-section { margin-block: 12px; }
+#answer:not([hidden]) ~ :is(#message, #reason, #riichi-hint) {
+  display: inline;
+  font-size: inherit;
+  line-height: inherit;
+}
+#answer:not([hidden]) ~ #message::after { content: ' · '; }
+/* A riichi warning needs up to four lines. Share the title line with
+   the tile position so the warning stays visible above the controls. */
+#recommendation:has(#riichi-hint:not([hidden])) #answer { gap: 10px; }
+#recommendation:has(#riichi-hint:not([hidden])) #answer > div:last-child {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+#recommendation:has(#riichi-hint:not([hidden])) #best-tile { --pai: 25px; }
+#recommendation:has(#riichi-hint:not([hidden])) #best { white-space: nowrap; font-size: 21px; }
+#recommendation:has(#riichi-hint:not([hidden])) #stats {
+  font-size: 12px;
+  line-height: 1.25;
+  text-wrap: balance;
+  margin-top: 0;
+}
+.hand-section { margin-block: 12px; min-height: 86px; }
+.hand-section > .row { min-height: 34px; }
 .row { min-height: 32px; }
 #hand-count, #duration { color: var(--muted); font-size: 12px; }
 #edit, #edit-actions, #duration { margin-left: auto; }
+#resume { margin-left: auto; min-height: 30px; font-size: 13px; }
+#resume:not([hidden]) + #edit { margin-left: 4px; }
+#judge-call { margin-left: auto; color: var(--mint); }
+#call-editor {
+  padding: 8px 10px;
+  margin-top: 8px;
+  border: 1px solid var(--edge);
+  border-radius: 10px;
+  font-size: 13px;
+  background: #0a191e55;
+}
+#table-editor select, #call-melds {
+  padding: 4px 8px; border: 1px solid #acd6c856; border-radius: 6px;
+  color: inherit; font: inherit; background: #0d2023;
+}
+.table-fields select { width: 100%; margin: 3px 0; }
+#call-editor .row span { color: var(--muted); margin-left: auto; }
+#call-sets { display: flex; gap: 8px; align-items: center; margin-top: 7px; }
+#call-melds { flex: 1; min-width: 0; }
+#call-options {
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(32px, 1fr));
+  gap: 4px; padding-block: 8px;
+}
+#call-options button { --pai: 25px; padding: 5px 3px 7px; }
+#call-feedback { font-size: 12px; color: var(--muted); }
 #edit-actions { gap: 16px; }
-#empty-hand { margin: 3px 0 13px; color: var(--muted); font-size: 13px; }
+#empty-hand { min-height: 52px; align-content: center; color: var(--muted); font-size: 13px; }
 #hand, #palette {
   display: grid;
   grid-template-columns: repeat(14, minmax(0, 1fr));
@@ -140,7 +214,7 @@ header > img { width: 34px; }
   container-type: inline-size;
   padding-block: 6px;
 }
-#hand { min-height: 45px; }
+#hand { min-height: 52px; align-content: center; }
 #palette { grid-template-columns: repeat(10, minmax(0, 1fr)); gap: 7px 4px; }
 #hand button, #palette button {
   background: none;
@@ -164,7 +238,7 @@ header > img { width: 34px; }
 }
 .pai svg { position: absolute; inset: 3%; width: 94%; height: 94%; display: block; stroke: none; }
 #hand .suggested, #hand [aria-pressed=true] {
-  translate: 0 -5px;
+  position: relative;
   outline: 2px solid var(--gold);
   z-index: 1;
 }
@@ -179,7 +253,10 @@ header > img { width: 34px; }
 #hand [aria-pressed=true] { outline-color: var(--mint); }
 #hand [aria-pressed=true]::after { background-color: var(--mint); }
 @media (hover:hover) {
-  #hand button:hover, #palette button:hover { translate: 0 -3px; }
+  #hand button:not(.suggested, [aria-pressed=true]):hover, #palette button:hover {
+    outline: 1px solid var(--mint);
+    outline-offset: 1px;
+  }
 }
 #editor { margin-top: 5px; }
 #editor > label { color: var(--muted); font-size: 12px; }
@@ -196,8 +273,9 @@ header > img { width: 34px; }
 }
 #notation, #edit-hint, #edit-error { font-size: 13px; }
 #notation { color: var(--muted); }
-#edit-hint { color: var(--gold); margin: 8px 0 2px; }
-#edit-error { margin-block: 4px; }
+#edit-hint { color: var(--gold); }
+#edit-hint, #edit-error { margin-block: 4px 2px; min-height: 39px; align-content: center; }
+#edit-error:not([hidden]) + #edit-hint { display: none; }
 
 #table-section { border-top: 1px solid var(--edge); padding: 6px 0 9px; }
 #table-section .row { gap: 10px; }
@@ -354,8 +432,10 @@ nav { gap: 17px; margin-top: 7px; }
     background:
       radial-gradient(ellipse at 15% 0%, #1d3c39e6, #0e2123c9 62%, #102328c9),
       url('hills.svg') center bottom / cover no-repeat, url('cloth.svg'), #16443f;
+    background-attachment: fixed;
   }
   #live-panel, #detached {
+    scroll-margin-top: clamp(16px, 5vh, 52px);
     border-radius: 19px;
     border: 1px solid #b5d6c940;
     box-shadow: 0 20px 60px #020b0e5c;
@@ -365,7 +445,7 @@ nav { gap: 17px; margin-top: 7px; }
   .felt { padding: 19px; }
 }
 @media (max-width: 505px) {
-  :root { scrollbar-gutter: stable; scrollbar-width: thin; }
+  :root { scrollbar-width: thin; }
   #live-panel, #detached { width: 100%; min-height: 100dvh; }
 }
 @media (max-width: 369px) {
@@ -379,6 +459,10 @@ nav { gap: 17px; margin-top: 7px; }
   #best { font-size: 24px; }
   #alternatives summary { gap: 6px; }
 }
+@media (max-width: 349px) {
+  #recommendation:has(#riichi-hint:not([hidden])) { font-size: 12px; line-height: 1.35; }
+  #share svg { display: none; }
+}
 @media (max-width: 319px) {
   header > img, .actions svg, #pin svg { display: none; }
   .actions { flex-wrap: wrap; }
@@ -388,14 +472,17 @@ nav { gap: 17px; margin-top: 7px; }
 /* Keep the whole recommendation and hand preview in the floating window. */
 .floating #live-panel { padding-bottom: 4px; }
 .floating header { min-height: 46px; }
-.floating .felt { padding: 11px; }
-.floating .actions { margin-top: 8px; }
+.floating .felt {
+  --action-height: 34px;
+  grid-template-rows: minmax(118px, auto) var(--action-height);
+  row-gap: 8px;
+  padding: 11px;
+}
+.floating form .actions { margin-top: 8px; }
 .floating .actions button { min-height: 34px; }
-.floating #best-tile { --pai: 46px; }
-.floating #reason { margin-top: 3px; }
+.floating #best-tile { --pai: 39px; }
+.floating #best { font-size: 24px; line-height: 1.25; }
 .floating .hand-section { margin-block: 6px; }
-.floating [data-mode=live] .hand-section { min-height: 84px; }
-.floating [data-mode=live] #recommendation { min-height: 56px; }
 .floating #table-section { padding: 3px 0 6px; }
 .floating #table-section:has(#table-auto:checked) #table-privacy { display: none; }
 .floating #alternatives summary { min-height: 39px; --pai: 21px; }

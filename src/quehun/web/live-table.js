@@ -1,3 +1,6 @@
+import { jpeg as encodeJpeg } from './live-jpeg.js';
+import { createRiverTracker } from './live-river.js';
+
 // Table recognition is opt-in and independent of the hand loop. Never draw a
 // full tab to the output canvas. Copy only the two public areas of the table.
 function tableImage(frame, [x, y, width, height, rowOnly]) {
@@ -20,7 +23,7 @@ function tableImage(frame, [x, y, width, height, rowOnly]) {
     ctx.drawImage(frame, left + dx * w / 1440, top + dy * h / 810,
       dw * w / 1440, dh * h / 810, dx, dy, dw, dh);
   }
-  return new Promise(resolve => masked.toBlob(resolve, 'image/jpeg', 0.94));
+  return encodeJpeg(masked);
 }
 
 async function post(kind, body, controller) {
@@ -40,9 +43,11 @@ async function post(kind, body, controller) {
 
 export function createTable({publish, onTable}) {
   let enabled = false, manual = false, context = null;
+  const tracker = createRiverTracker();
+  let offer = null, refreshOffer = false;
   let frameRequest = null, decisionRequest = null;
   let nextRead = 0, validUntil = 0, tableMs = null;
-  let lastHand = '', sampledAt = -Infinity;
+  let lastHand = '', lastPrompt = '', waiting = false, sampledAt = -Infinity;
   let base = null, previous = null, signature = '', note = '', used = false;
   let lockedHand = '', correctedHand = '', pending = 0;
   let waitingKey = '', lockedWait = '';
@@ -62,7 +67,8 @@ export function createTable({publish, onTable}) {
     swapTimer = 0;
     const message = detectedMelds && !context && tableMs !== null
       ? '已识别本人副露，宝牌与牌河未确认。' : note;
-    const data = {enabled, manual, context: combined(), note: message, used, tableMs};
+    const data = {enabled, manual, context: combined(), note: message, used, tableMs, offer,
+      ownLocked: Boolean(lockedWait && waitingKey === lockedWait)};
     // An unchanged read with slightly different timing must not repaint the
     // facts or change their status. Still clear the time when a read fails.
     const key = JSON.stringify({...data, tableMs: Number.isFinite(tableMs)});
@@ -108,18 +114,22 @@ export function createTable({publish, onTable}) {
   }
 
   function reset(temporary = false, replacing = false) {
+    tracker.reset();
+    refreshOffer = false;
     frameRequest?.abort();
     frameRequest = null;
     clearDecision();
     clearMelds();
     base = previous = null;
+    offer = null;
     waitingKey = '';
     if (!temporary) lockedWait = lockedHand = correctedHand = '';
     if (!temporary || !manual) {
       context = null;
       manual = false;
     }
-    lastHand = '';
+    lastHand = lastPrompt = '';
+    waiting = false;
     sampledAt = -Infinity;
     nextRead = validUntil = 0;
     tableMs = null;
@@ -154,9 +164,40 @@ export function createTable({publish, onTable}) {
     fallback();
   }
 
+  // A river alone cannot establish a response window. A confirmed button
+  // must coincide with a marked discard or one verified new river slot.
+  async function respond(effective) {
+    const available = base.prompts.filter(p => p === 'chi' || p === 'pon');
+    if (!enabled || !offer || !available.length || base.prompts.includes('win') ||
+        (available.includes('chi') && offer.seat !== 3) ||
+        effective.riichi?.[0] || lockedWait || effective.rivers?.[offer.seat]?.at(-1) !== offer.tile) {
+      handOnly();
+      return;
+    }
+    const body = JSON.stringify({hand: base.hand, offered: offer.tile, seat: offer.seat,
+      in_river: true, available, context: effective});
+    if (body === signature) return;
+    clearDecision();
+    signature = body;
+    const request = decisionRequest = new AbortController();
+    fallback();
+    try {
+      const {advice} = await post('call', body, request);
+      if (request !== decisionRequest) return;
+      used = Boolean(advice && advice.action !== 'check');
+      if (advice) publish({...base, call_advice: advice});
+    } catch {
+      if (request === decisionRequest) handOnly();
+    } finally {
+      if (request === decisionRequest) decisionRequest = null;
+      notify();
+    }
+  }
+
   async function rank() {
     const effective = combined();
     if (!base || !effective) return;
+    if (base.status === 'waiting') return respond(effective);
     const locked = effective.riichi?.[0];
     if (locked) lockedHand = handKey(base.hand);
     if (!locked && lockedHand && base.status === 'ready') {
@@ -194,7 +235,7 @@ export function createTable({publish, onTable}) {
         note = '桌况未通过核对，本次未计入。';
       }
       if (lockedHand && state.status === 'ready') fallback();
-      else publish({...state, added: base.added, ms: base.ms});
+      else publish({...state, added: base.added, ms: base.ms, prompts: base.prompts});
     } catch {
       if (request !== decisionRequest) return;
       context = null;
@@ -227,6 +268,13 @@ export function createTable({publish, onTable}) {
         if (enabled && state.hand.length === 13) waitingKey = handKey(state.hand);
         if (waitingKey !== lockedWait) lockedWait = '';
         rememberRiichi();
+        if (enabled && state.prompts?.some(p => p === 'chi' || p === 'pon')) {
+          base = state;
+          previous = null;
+          if (combined()) rank();
+          else handOnly();
+          return;
+        }
       }
       if (base) {
         clearDecision();
@@ -241,7 +289,8 @@ export function createTable({publish, onTable}) {
     if (manual && correctedHand !== key) reset();
     // added is the verified multiset difference from the previous stable
     // wait. Sorting keeps a red five distinct from its ordinary counterpart.
-    if (enabled && lockedWait && state.added && key === handKey([...lockedWait.split(','), state.added])) {
+    if (enabled && lockedWait && state.hand.length === 14 &&
+        state.hand.some((_, i) => handKey(state.hand.filter((_, n) => i !== n)) === lockedWait)) {
       lockedHand = key;
     } else if (lockedHand !== key) {
       lockedHand = lockedWait = '';
@@ -262,6 +311,9 @@ export function createTable({publish, onTable}) {
 
   function enable(active, input = null) {
     enabled = active;
+    tracker.reset();
+    refreshOffer = false;
+    offer = null;
     frameRequest?.abort();
     frameRequest = null;
     manual = Boolean(input);
@@ -293,7 +345,9 @@ export function createTable({publish, onTable}) {
     // sampler also enforces the deadline while a replacement is in flight.
     if (swapTimer && now >= swapUntil) notify();
     if (validUntil && now >= validUntil) {
+      tracker.reset();
       context = null;
+      offer = null;
       tableMs = null;
       validUntil = 0;
       note = '桌况已过期，等待重新识别。';
@@ -303,7 +357,7 @@ export function createTable({publish, onTable}) {
     }
     if (frameRequest || now < nextRead) return;
     sampledAt = now;
-    nextRead = now + 1200;
+    nextRead = now + (waiting ? 480 : 1200);
     const request = frameRequest = new AbortController();
     try {
       const jpeg = await tableImage(frame, bounds);
@@ -313,18 +367,32 @@ export function createTable({publish, onTable}) {
         if (request !== frameRequest) return;
         if (performance.now() - now >= 2200) throw Error('桌况已过期');
         context = data.context;
+        const prompts = lastPrompt ? lastPrompt.split(',') : [];
+        const inferred = tracker.observe(context && {...context, river_slots: data.river_slots},
+          now, prompts);
+        const marked = data.offer || data.glow;
+        const candidate = marked || inferred;
+        // Never break a tie between incompatible cues, even for a legal pon.
+        const conflict = marked && inferred &&
+          (marked.seat !== inferred.seat || marked.tile !== inferred.tile);
+        offer = !conflict && candidate && [1, 2, 3].includes(candidate.seat) &&
+          context?.rivers?.[candidate.seat]?.at(-1) === candidate.tile ? candidate : null;
         rememberRiichi();
         tableMs = data.ms;
         note = data.note || '';
         validUntil = now + 2200;
       } else {
+        tracker.reset();
         context = null;
+        offer = null;
         tableMs = null;
         note = '手牌窄图缺少桌面，请导入整张截图或手动补录。';
       }
     } catch {
       if (request !== frameRequest) return;
+      tracker.reset();
       context = null;
+      offer = null;
       tableMs = null;
       note = '本机桌面识别暂不可用，已清除宝牌、牌河与立直标记。';
     }
@@ -335,15 +403,34 @@ export function createTable({publish, onTable}) {
     notify();
   }
 
-  function needsFrame(key) {
-    if (lastHand === key) return false;
+  function invalidateOffer() {
+    refreshOffer = true;
+    offer = null;
+    frameRequest?.abort();
+    frameRequest = null;
+    clearDecision();
+  }
+
+  function needsFrame(key, prompt, isWaiting) {
+    if (lastHand === key && lastPrompt === prompt && !refreshOffer) return false;
     // The first observation can share the video loop's initial mask. Every
     // changed hand needs its own mask, even during the normal polling interval.
-    const refresh = enabled && (Boolean(lastHand) || performance.now() - sampledAt > 300);
-    if (refresh) reset(true, true);
+    const refresh = enabled && (refreshOffer || Boolean(lastHand) || performance.now() - sampledAt > 300);
+    if (refresh && lastHand === key) {
+      // Preserve the last readable river across a button change on the
+      // same hand. Discard its old action and require a fresh table mask.
+      invalidateOffer();
+      nextRead = 0;
+      if (base?.status === 'waiting') base = null;
+    } else if (refresh) reset(true, true);
+    refreshOffer = false;
+    waiting = isWaiting;
+    lastPrompt = prompt;
+    if (waiting) nextRead = Math.min(nextRead, sampledAt + 480);
     lastHand = key;
     return refresh;
   }
 
-  return {reset, obscured, observe, enable, apply, inspect, needsFrame, readMelds};
+  return {reset, obscured, observe, enable, apply, inspect, needsFrame, readMelds, invalidateOffer,
+    get enabled() { return enabled; }};
 }

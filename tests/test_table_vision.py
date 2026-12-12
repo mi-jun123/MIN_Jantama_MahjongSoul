@@ -109,7 +109,9 @@ def test_mask_including_opposite_third_row_and_no_retained_table(monkeypatch):
 
     monkeypatch.setattr(indicators, "read_indicators", masked_only)
     monkeypatch.setattr(
-        rivers, "read_rivers", lambda im: ([[], ["E", "1p"], ["N"], []], [False, True, False, False])
+        rivers,
+        "read_river_slots",
+        lambda im: ([[], ["E", "1p"], ["N"], []], [False, True, False, False], [[], [0, 2], [0], []]),
     )
     monkeypatch.setattr(marks, "read_riichi_marks", lambda im: [False, True, True, False])
     monkeypatch.setattr(server, "Session", lambda *_: pytest.fail("Table scan created a session"))
@@ -121,7 +123,8 @@ def test_mask_including_opposite_third_row_and_no_retained_table(monkeypatch):
         assert result.status_code == 200
         assert result.headers["cache-control"] == "no-store"
         reply = result.json()
-        assert set(reply) == {"context", "note", "ms"}
+        assert set(reply) == {"context", "note", "ms", "river_slots"}
+        assert reply["river_slots"] == [[], [0, 2], [0], []]
         assert reply["context"] == {
             "indicators": ["4s"],
             "rivers": [[], ["E", "1p"], ["N"], []],
@@ -149,11 +152,18 @@ def test_impossible_shared_inventory_cannot_create_a_safe_tile(monkeypatch):
     monkeypatch.setattr(faces, "references", lambda: np.ones((2, 37, 451)))
     monkeypatch.setattr(indicators, "read_indicators", lambda image: ["N"])
     monkeypatch.setattr(
-        rivers, "read_rivers", lambda im: ([["N", "N"], ["N", "N"], [], []], [False, True, False, False])
+        rivers,
+        "read_river_slots",
+        lambda im: (
+            [["N", "N"], ["N", "N"], [], []],
+            [False, True, False, False],
+            [[0, 1], [0, 1], [], []],
+        ),
     )
     monkeypatch.setattr(marks, "read_riichi_marks", lambda im: [False, False, True, False])
     result = inspect_table(encoded())
     assert "冲突" in result["note"]
+    assert "river_slots" not in result
     assert result["context"]["rivers"] == [[], [], [], []]
     assert result["context"]["riichi"] == [False, False, True, False]
     assert result["context"]["indicators"] == ["N"]
