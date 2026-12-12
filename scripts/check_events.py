@@ -32,6 +32,20 @@ class VisibleHand:
     drawn: str | None = None
     ready: bool = False
 
+    @classmethod
+    def from_round(cls, seat: int, events: list[dict]) -> "VisibleHand":
+        """Replay one seat's current round privately. Only return the final state."""
+        if not 0 <= seat < 4 or not events or events[0].get("type") != "start_kyoku":
+            raise ValueError("需要本人座位和本局起手")
+        candidate = cls(seat)
+        for index, event in enumerate(events):
+            if index and event["type"] == "start_kyoku":
+                raise ValueError("同步数据包含多局")
+            candidate.update(event)
+            if not candidate.ready:
+                raise ValueError("本局已结束或数据不完整")
+        return candidate
+
     def update(self, event: dict):
         kind = event["type"]
         if kind in ("start_game", "end_kyoku", "end_game", "hora", "ryukyoku"):
@@ -52,19 +66,23 @@ class VisibleHand:
         if not self.ready:
             raise ValueError("需要从本局起手重新同步")
         if kind == "tsumo":
-            face = event["pai"]
+            face = event.get("pai")
             if len(self.hand) % 3 != 1 or face not in DECK or self.hand.count(face) >= DECK[face]:
                 self.ready = False
                 raise ValueError("摸牌重复或无效")
             self.hand.append(face)
             self.drawn = face
         elif kind in ("dahai", "chi", "pon", "daiminkan", "ankan", "kakan"):
+            self.ready = False
             remaining = self.hand.copy()
-            consumed = [event["pai"]] if kind in ("dahai", "kakan") else event["consumed"]
+            consumed = [event.get("pai")] if kind in ("dahai", "kakan") else event.get("consumed", [])
             expected = {"chi": 2, "pon": 2, "daiminkan": 3, "ankan": 4}.get(kind, 1)
             before = 1 if kind in ("pon", "chi", "daiminkan") else 2
-            self.ready = False
-            if len(remaining) % 3 != before or len(consumed) != expected:
+            if (
+                not isinstance(consumed, list)
+                or len(remaining) % 3 != before
+                or len(consumed) != expected
+            ):
                 raise ValueError("动作顺序或消耗牌数不一致")
             for face in consumed:
                 remaining.remove(face)
@@ -76,17 +94,21 @@ class VisibleHand:
 def benchmark(first_seed: int, games: int):
     rng = random.Random(104)
     kinds = Counter()
-    windows = 0
+    windows = choices = resyncs = 0
     timings = []
     for seed in range(first_seed, first_seed + games):
         env = RiichiEnv(game_mode="4p-red-half", rule=GameRule.default_mjsoul(), validate_actions=True)
         players = [VisibleHand(i) for i in range(4)]
+        histories = [[] for _ in range(4)]
         observations = env.reset(seed=seed)
         while not env.done():
             actions = {}
             for seat, obs in sorted(observations.items()):
                 state = players[seat]
                 for event in obs.events:
+                    if event["type"] == "start_kyoku":
+                        histories[seat].clear()
+                    histories[seat].append(event)
                     start = perf_counter_ns()
                     state.update(event)
                     elapsed = perf_counter_ns() - start
@@ -98,7 +120,15 @@ def benchmark(first_seed: int, games: int):
                 drawn = tile(obs.drawn_tile) if obs.drawn_tile is not None else None
                 if not state.ready or Counter(state.hand) != expected or state.drawn != drawn:
                     raise RuntimeError(f"事件视角与规则不一致，seed={seed} seat={seat} window={windows}")
-                actions[seat] = _stress_choice(obs.legal_actions(), rng)
+                # Simulate losing all cached state at this exact window. No future
+                # events or other seats' observations are available to the replay.
+                rebuilt = VisibleHand.from_round(seat, histories[seat])
+                if rebuilt != state:
+                    raise RuntimeError(f"本局重建不一致，seed={seed} seat={seat} window={windows}")
+                resyncs += 1
+                legal = obs.legal_actions()
+                choices += len(legal) > 1
+                actions[seat] = _stress_choice(legal, rng)
                 windows += 1
             observations = env.step(actions)
     timings.sort()
@@ -106,6 +136,8 @@ def benchmark(first_seed: int, games: int):
         "first_seed": first_seed,
         "hanchan": games,
         "windows_checked": windows,
+        "multi_action_windows": choices,
+        "resync_checks": resyncs,
         "self_events": dict(kinds),
         "self_draw_update_us": {
             f"p{p}": timings[ceil(len(timings) * p / 100) - 1] / 1000 for p in (50, 95)

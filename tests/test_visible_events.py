@@ -65,8 +65,59 @@ def test_duplicate_missing_or_unknown_self_event_requires_new_baseline():
     assert seat.ready and len(seat.hand) == 13
 
 
+def test_resync_returns_the_last_draw_only_and_can_continue():
+    history = [
+        opening(),
+        {"type": "tsumo", "actor": 1, "pai": "5pr"},
+        {"type": "dahai", "actor": 1, "pai": "5m"},
+        {"type": "tsumo", "actor": 2, "pai": "?"},
+    ]
+    waiting = VisibleHand.from_round(1, history)
+    assert waiting.ready and waiting.drawn is None
+    history.append({"type": "tsumo", "actor": 1, "pai": "1m"})
+    restored = VisibleHand.from_round(1, history)
+    assert restored.drawn == "1m" and restored.hand.count("1m") == 3
+    assert "5pr" in restored.hand and "5mr" in restored.hand and "5m" not in restored.hand
+    waiting.update(history[-1])
+    assert waiting == restored
+    restored.update({"type": "dahai", "actor": 1, "pai": "1m"})
+    assert restored.drawn is None and restored.hand.count("1m") == 2
+    assert len(history[0]["tehais"][1]) == 13
+
+
+@pytest.mark.parametrize(
+    "history",
+    [
+        [],
+        [{"type": "tsumo", "actor": 1, "pai": "2m"}],
+        [opening(), opening()],
+        [opening(), {"type": "end_kyoku"}],
+        [opening(), {"type": "hora", "actor": 0}],
+        [opening(), {"type": "tsumo", "actor": 1}],
+        [opening(), {"type": "chi", "actor": 1}],
+        [
+            opening(),
+            {"type": "tsumo", "actor": 1, "pai": "E"},
+            {"type": "dahai", "actor": 1, "pai": "F"},
+        ],
+    ],
+)
+def test_resync_rejects_invalid_prefix_without_publishing_partial_state(history):
+    with pytest.raises(ValueError):
+        VisibleHand.from_round(1, history)
+
+
+def test_resync_rejects_missing_or_hidden_seat():
+    for seat in (-1, 0, 2, 3, 4):
+        with pytest.raises(ValueError):
+            VisibleHand.from_round(seat, [opening()])
+
+
 def test_local_four_seats_incremental_events_match_rule_engine():
-    report = benchmark(0, 2)
+    # This seed exercises both forced decisions and multi-action windows.
+    report = benchmark(2, 2)
     assert report["windows_checked"] > 100
+    assert report["resync_checks"] == report["windows_checked"]
+    assert 0 < report["multi_action_windows"] < report["windows_checked"]
     for action in ("tsumo", "dahai", "pon", "chi"):
         assert report["self_events"][action] > 0
