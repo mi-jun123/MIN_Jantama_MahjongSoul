@@ -4,6 +4,8 @@
 
 批量准备训练及验证数据时，可使用[逐场特征缓存](cache.md)。它按动作原始顺序保存编码，并在加载时根据原始对局复核来源和标签。
 
+[训练前审查](pilot.md)复现了宣言时机、赤五归属和面子组合三种信息丢失。独立的对照输入从原始可见局面构建，额外保留公开事件可用性。这里的 v1 布局和既有缓存不变。
+
 ```python
 from quehun.research.dataset import DEFAULT_ROOT, iter_samples
 from quehun.research.features import encode

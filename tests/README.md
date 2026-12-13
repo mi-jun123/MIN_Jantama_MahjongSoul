@@ -39,8 +39,14 @@ $python = ".\.venv\Scripts\python.exe"
 | M5 数据与运行资源 | [生成](test_research_dataset.py) · [限速](test_research_pace.py) · [审计](test_research_audit.py) | 跨分区、暗牌泄露、立直后非法鸣牌、损坏文件、版本冲突、忙时暂停、缺场、重算摘要后伪造动作或结算 |
 | 离线特征准备 | [编码](test_research_features.py) · [缓存](test_research_cache.py) | 同牌不同位置、赤五、鸣后食替、特征越界、动作和标签错位、审计不匹配、测试分区隔离和断点恢复 |
 | 多进程提速 | [并行流程](test_research_parallel.py) | 处理器重复或越界、中途中止、完整场次保留、串并行生成与审计摘要、缓存内容一致性 |
+| 混合桌与示范筛选 | [阵容](test_research_lineups.py) · [缓存加载](test_research_pilot_data.py) · [覆盖](test_research_diagnostics.py) | 混入非教师座位、分区错用、分组重复计数、筛选后动作错位和标签不匹配 |
+| 训练前模型审查 | [损失](test_research_network.py) · [对照](test_research_controls.py) · [指标](test_research_metrics.py) | 未选动作的结局不受损失约束、掩码和补齐、点数单位、并列打分和概率校准 |
+| 动作与公开时序 | [同码副本](test_research_action_probe.py) · [同输入反例](test_research_feature_probe.py) · [立直时序](test_research_timing_probe.py) | 错合并赤牌、手切和摸切，丢失立直先后及副露归属，错误套用他家的通过牌 |
+| 单步换牌 | [分支](test_research_branch_probe.py) · [命令行](test_research_pilot_cli.py) | 决策时点对齐、教师选择变化、原动作无法复现、读取留出集、停止文件和串并行差异 |
 
 ## 进阶验证
+
+神经网络审查在独立的 `.venv-research` 中进行。需要 `.[dev,pilot]`、`requirements-model.txt` 和可选的本机 Mortal 权重。按[复现说明](../docs/pilot.md#只读复现)执行。运行研究测试可用 `& .\.venv-research\Scripts\python.exe -m pytest -q -rs (Get-ChildItem tests -Filter 'test_research_*.py').FullName`。普通侧栏环境不安装 PyTorch 时会跳过依赖它的测试。
 
 - `& $python scripts/check_events.py --first-seed 0 --games 60` 用四个本地座位的增量事件还原手牌。与引擎不一致时直接报出种子、座位和操作时点。
 - `& $python scripts/check_calls.py --seeds 150 --first-seed 0 --steps 145` 核对吃碰后的食替与所有候选舍牌。
