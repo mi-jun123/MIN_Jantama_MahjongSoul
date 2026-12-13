@@ -87,8 +87,13 @@ New-Item -ItemType File -Path reports/m5.pause
 from pathlib import Path
 
 from quehun.research.dataset import (
-    build_dataset, iter_games, iter_samples, load_game, split_for_seed,
-    validate_input, visible_input,
+    build_dataset,
+    iter_games,
+    iter_samples,
+    load_game,
+    split_for_seed,
+    validate_input,
+    visible_input,
 )
 
 root = Path("data/research/smoke")

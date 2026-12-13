@@ -2,6 +2,8 @@
 
 `visible-v1` 供离线四麻训练使用。输入仅为 `visible_input(obs)` 或数据集中单条记录的 `input`。编码器先调用 `validate_input`，拒绝未知字段、可见牌冲突和错误的动作位置。整场种子、对手暗牌、后续摸牌、选中的动作和终局标签都不进入向量。
 
+批量准备训练及验证数据时，可使用[逐场特征缓存](cache.md)。它按动作原始顺序保存编码，并在加载时根据原始对局复核来源和标签。
+
 ```python
 from quehun.research.dataset import DEFAULT_ROOT, iter_samples
 from quehun.research.features import encode
