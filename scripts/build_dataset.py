@@ -8,6 +8,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from quehun.research.dataset import DEFAULT_ROOT, POLICIES, build_dataset  # noqa: E402
+from quehun.research.pace import DEFAULT_CORE_PERCENT, LowImpact  # noqa: E402
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -21,9 +22,33 @@ def main(argv: list[str] | None = None) -> None:
         "--policy", choices=POLICIES, default="rules", help="四家使用同一策略，默认 rules"
     )
     parser.add_argument("--workers", type=int, default=1, help="本地并行进程数，默认 1")
+    parser.add_argument(
+        "--low-impact", action="store_true", help="单核低优先级，间歇采样，系统繁忙时暂停"
+    )
+    parser.add_argument(
+        "--core-percent", type=int, help=f"低负载模式的单核平均占用目标，默认 {DEFAULT_CORE_PERCENT}%%"
+    )
+    parser.add_argument("--stop-file", type=Path, help="低负载模式下，出现该文件即停止，保留已完成场次")
     args = parser.parse_args(argv)
+    if args.low_impact and args.workers != 1:
+        parser.error("低负载模式只支持 --workers 1")
+    if (args.stop_file or args.core_percent is not None) and not args.low_impact:
+        parser.error("--stop-file 和 --core-percent 需要 --low-impact")
     try:
-        summary = build_dataset(**vars(args))
+        pace = None
+        if args.low_impact:
+            percent = args.core_percent if args.core_percent is not None else DEFAULT_CORE_PERCENT
+            pace = LowImpact(stop_file=args.stop_file, core_percent=percent)
+        summary = build_dataset(
+            args.root,
+            first_seed=args.first_seed,
+            seeds=args.seeds,
+            policy=args.policy,
+            workers=args.workers,
+            pace=pace,
+        )
+    except KeyboardInterrupt:
+        parser.exit(130, "已暂停，完整场次已保留。按原参数重跑可续接。\n")
     except PackageNotFoundError as exc:
         parser.error(f"缺少依赖，无法生成数据，{exc}")
     except (ValueError, RuntimeError, OSError) as exc:

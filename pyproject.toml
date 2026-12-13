@@ -14,6 +14,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+research = ["psutil==7.2.2"]
 dev = [
     "httpx2==2.18.1",
     "pytest==9.2.0",

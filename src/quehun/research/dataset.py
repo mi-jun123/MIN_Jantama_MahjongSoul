@@ -25,6 +25,7 @@ from ..coach import Coach
 from ..game import Game, SeatObservation
 from ..game.view import snapshot
 from ..mortal.artifacts import POLICY
+from .pace import LowImpact
 
 VERSION = 1
 DEFAULT_ROOT = Path("data/research/v1")
@@ -138,13 +139,15 @@ def _ranks(scores: list[int]) -> list[int]:
     return [order.index(seat) + 1 for seat in range(4)]
 
 
-def _simulate(seed: int, policy: str) -> list[dict]:
+def _simulate(seed: int, policy: str, pace: LowImpact | None = None) -> list[dict]:
     coach = Coach("auto" if policy == "mortal" else "rules")
     if policy == "mortal" and coach.model is None:
         raise RuntimeError("Mortal 模型不可用，禁止降级采样")
     rows = []
 
     def choose(obs: SeatObservation) -> int:
+        if pace:
+            pace.checkpoint()
         features = visible_input(obs)
         index = coach.choose(obs)
         if coach.fallbacks or (policy == "mortal" and coach.model is None):
@@ -541,14 +544,16 @@ def _publish(path: Path, raw: bytes) -> bool:
         Path(temp.name).unlink(missing_ok=True)
 
 
-def _one_game(seed: int, *, root: Path, source: dict) -> tuple[str, int, str, bool]:
+def _one_game(
+    seed: int, *, root: Path, source: dict, pace: LowImpact | None = None
+) -> tuple[str, int, str, bool]:
     split = split_for_seed(seed)
     path = root / split / _filename(source["policy"], seed)
     try:
         expected = {**source, "seed": seed, "split": split}
         digest = None
         if not path.exists():
-            rows = _simulate(seed, source["policy"])
+            rows = _simulate(seed, source["policy"], pace)
             counts = Counter(row["input"]["seat"] for row in rows)
             meta = {**expected, "decisions": [counts[i] for i in range(4)]}
             _validate_game(meta, rows)
@@ -588,6 +593,7 @@ def build_dataset(
     seeds: int = 1,
     policy: str = "rules",
     workers: int = 1,
+    pace: LowImpact | None = None,
 ) -> dict:
     """Build or resume a consecutive seed range. One independent file per game."""
     _require(policy in POLICIES, "未知本地策略")
@@ -596,17 +602,22 @@ def build_dataset(
         "需要至少一个有效的 64 位无符号种子",
     )
     _require(type(workers) is int and workers > 0, "进程数必须是正整数")
+    _require(pace is None or workers == 1, "低负载模式只允许单进程，请去掉 --workers 或指定为 1")
     source = _provenance(policy)
-    run = partial(_one_game, root=Path(root), source=source)
+    run = partial(_one_game, root=Path(root), source=source, pace=pace)
     splits = {name: {"games": 0, "samples": 0} for name in SPLITS}
     digest = hashlib.sha256()
     created = 0
     seed_range = range(first_seed, first_seed + seeds)
-    for split, count, checksum, new in _ordered_games(run, seed_range, min(seeds, workers)):
+    outputs = _ordered_games(run, seed_range, min(seeds, workers))
+    for finished, (split, count, checksum, new) in enumerate(outputs, start=1):
         created += new
         digest.update(bytes.fromhex(checksum))
         splits[split]["games"] += 1
         splits[split]["samples"] += count
+        if pace:
+            pace.checkpoint(rest=new and finished < seeds)
+            pace.progress(finished, seeds, created)
     return {
         **source,
         "first_seed": first_seed,
