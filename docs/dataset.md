@@ -23,7 +23,7 @@ $python = ".\.venv-research\Scripts\python.exe"
 New-Item -ItemType File -Path reports/m5.pause
 ```
 
-确认要恢复时，移除自己创建的 `reports/m5.pause`，重新执行原命令。已经存在的文件由程序逐场验证，范围包含已完成和待补齐的种子。
+确认要恢复时，移除自己创建的 `reports/m5.pause`，重新执行原命令。已经存在的文件由程序逐场验证，范围包含已完成和待补齐的种子。完整区间跑完后，保留标准输出的 JSON 文件做[整批审计及重放](audit.md)。
 
 ## 快速验证
 

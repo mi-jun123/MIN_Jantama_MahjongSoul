@@ -36,6 +36,7 @@ $python = ".\.venv\Scripts\python.exe"
 | 服务和启动 | [test_api.py](test_api.py) · [test_launcher.py](test_launcher.py) | 双击、旧版本、错误回滚、刷新续局、轮换座位、离线安装、脚本复用端口 |
 | 结算和研究记录 | [test_ranking.py](test_ranking.py) · [test_field.py](test_field.py) | 同点、负分、向上取整、星级、场长分组、PT 空值与零、删除确认、CSV、无对外请求 |
 | 评测脚本 | [test_evaluation.py](test_evaluation.py) · [test_bench_vision.py](test_bench_vision.py) | 缺失座位、混合引擎、区间重采样、错位牌列、标签格式及来源核验 |
+| M5 数据与运行资源 | [生成](test_research_dataset.py) · [限速](test_research_pace.py) · [审计](test_research_audit.py) | 跨分区、暗牌泄露、立直后非法鸣牌、损坏文件、版本冲突、忙时暂停、缺场、重算摘要后伪造动作或结算 |
 
 ## 进阶验证
 

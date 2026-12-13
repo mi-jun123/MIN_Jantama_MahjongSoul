@@ -95,8 +95,7 @@ class LowImpact:
             f"占整机平均 {percent:.2f}% · 忙时暂停 {self.busy_wait:.1f}s"
         )
 
-    def progress(self, finished: int, planned: int, created: int):
+    def progress(self, finished: int, planned: int, created: int | None = None):
         if finished == 1 or finished == planned or finished % 10 == 0:
-            print(
-                f"[{finished}/{planned}] 新增 {created} · {self.status()}", file=sys.stderr, flush=True
-            )
+            label = "已核验" if created is None else f"新增 {created}"
+            print(f"[{finished}/{planned}] {label} · {self.status()}", file=sys.stderr, flush=True)
