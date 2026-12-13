@@ -157,6 +157,56 @@ def test_engine_kuikae_excludes_slot_and_validator_rejects_reinsertion():
         ds.validate_input(f)
 
 
+@pytest.mark.parametrize("announcing", [False, True])
+def test_riichi_does_not_mix_with_call_response(game, announcing):
+    state = deepcopy(
+        next(
+            f
+            for row in game["samples"]
+            if not (f := row["input"])["melds"][0]
+            and f["rivers"][0]
+            and not f["riichi"][0]
+            and any(a["type"] in {"chi", "pon", "daiminkan"} for a in f["actions"])
+        )
+    )
+    ds.validate_input(state)
+    state["riichi"][0] = True
+    if announcing:
+        state["declaring"] = True
+    else:
+        state["riichi_accepted"][0] = True
+        state["rivers"][0][-1]["riichi"] = True
+    with pytest.raises(ValueError, match="立直"):
+        ds.validate_input(state)
+    if not announcing:
+        # Only ron and pass remain possible responses. Replay verifies the actual wait.
+        skip = next(a for a in state["actions"] if a["type"] == "none")
+        state["actions"] = [skip, dict(skip, type="ron", tile=state["last_discard"]["tile"])]
+        ds.validate_input(state)
+
+
+def test_no_second_riichi_or_open_hand_riichi(game):
+    for condition in ("declared", "open"):
+        state = deepcopy(
+            next(
+                f
+                for row in game["samples"]
+                if (f := row["input"])["drawn"]
+                and (
+                    f["riichi_accepted"][0]
+                    if condition == "declared"
+                    else any(m["type"] != "ankan" for m in f["melds"][0])
+                )
+            )
+        )
+        ds.validate_input(state)
+        state["actions"].append(
+            {"type": "reach", "tile": None, "slot": None, "consumed": [], "tsumogiri": False}
+        )
+        with pytest.raises(ValueError, match="立直"):
+            ds.validate_input(state)
+
+
 @pytest.mark.parametrize(
     "field,value",
     [

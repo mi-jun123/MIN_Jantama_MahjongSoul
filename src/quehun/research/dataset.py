@@ -314,6 +314,7 @@ def _check_actions(f: dict) -> None:
         "手牌张数与决策窗口不符",
     )
     _require(drawn is None or drawn == hand[-1], "摸牌必须是手牌末张")
+    _require(not f["declaring"] or drawn is not None, "立直宣言必须处于本人摸牌后的切牌窗口")
     slots = set()
     kinds = []
     for action in actions:
@@ -351,8 +352,16 @@ def _check_actions(f: dict) -> None:
         else:
             _require(not used, "非鸣牌动作不能消耗牌")
         if kind in {"chi", "pon", "daiminkan"}:
+            _require(not f["riichi"][0], "立直后不能吃、碰或明杠")
             _require(
                 last and last["tile"] == tile and (kind != "chi" or last["seat"] == 3), "鸣牌来源不符"
+            )
+        if kind == "reach":
+            _require(
+                drawn is not None
+                and not f["riichi"][0]
+                and all(m["type"] == "ankan" for m in f["melds"][0]),
+                "立直动作必须在未宣言的门清摸牌窗口",
             )
         if kind == "ron" and last:
             _require(tile == last["tile"], "荣和牌不符")
