@@ -96,6 +96,13 @@ def test_split_counts_and_digest_do_not_depend_on_path_or_listing_order(tmp_path
     assert report["splits"]["test"]["policies"]["mortal"]["games"] == 0
     assert report["splits"]["validation"]["policies"]["rules"]["samples"] == 4
     assert report["policies"]["rules"]["games"] == 3
+    # No contribution from validation or test. All 14 discards count as one offer.
+    for policy in ("rules", "mortal"):
+        assert report["training_coverage"][policy] == {
+            "decisions_by_offer": {"dahai": 4},
+            "games_by_offer": {"dahai": 1},
+            "discard_choices_by_riichi_opponents": [4, 0, 0, 0],
+        }
     digest = hashlib.sha256()
     for path in sorted(paths, key=lambda p: p.name):
         digest.update(bytes.fromhex(ds.load_game(path)["sha256"]))
@@ -103,6 +110,26 @@ def test_split_counts_and_digest_do_not_depend_on_path_or_listing_order(tmp_path
     text = json.dumps(report)
     for token in ('"input"', '"label"', '"rank"', '"score"', '"seed"', '"actions"', "1m", ".gz"):
         assert token not in text
+
+
+def test_training_offers_do_not_count_duplicates_or_actual_choices():
+    group = audit._TrainCoverage()
+    discards = [{"type": "dahai", "tile": tile} for tile in ("5m", "5m", "5mr")]
+    declared = [False, True, True, False]
+    group.add(
+        [
+            {
+                "actions": [{"type": "chi"}, {"type": "chi"}, {"type": "pon"}, {"type": "none"}],
+                "riichi": declared,
+            },
+            {"actions": discards, "riichi": declared},
+            {"actions": discards[:2], "riichi": declared},
+        ]
+    )
+    report = group.report()
+    assert report["decisions_by_offer"] == {"chi": 1, "pon": 1, "none": 1, "dahai": 2}
+    assert report["games_by_offer"]["dahai"] == 1
+    assert report["discard_choices_by_riichi_opponents"] == [0, 0, 1, 0]
 
 
 def test_copy_with_new_seed_and_changed_labels_still_fails(tmp_path):

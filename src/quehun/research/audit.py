@@ -111,6 +111,35 @@ def _window(state: dict) -> str:
     return "after_call"
 
 
+class _TrainCoverage:
+    """Count decisions with a choice, never which action the player took."""
+
+    def __init__(self):
+        self.decisions = Counter()
+        self.games = Counter()
+        self.discard_options = [0, 0, 0, 0]
+
+    def add(self, inputs: list[dict]) -> None:
+        offered = set()
+        for state in inputs:
+            actions = state["actions"]
+            kinds = {a["type"] for a in actions}
+            self.decisions.update(kinds)
+            offered.update(kinds)
+            # Duplicate physical copies do not make a threat response more diverse.
+            discards = {a["tile"] for a in actions if a["type"] == "dahai"}
+            if len(discards) >= 2:
+                self.discard_options[sum(state["riichi"][1:])] += 1
+        self.games.update(offered)
+
+    def report(self) -> dict:
+        return {
+            "decisions_by_offer": dict(sorted(self.decisions.items())),
+            "games_by_offer": dict(sorted(self.games.items())),
+            "discard_choices_by_riichi_opponents": self.discard_options,
+        }
+
+
 def _check_runs(
     expected: Sequence[dict], sources: dict, policies: dict[str, _Summary], pairs: dict
 ) -> None:
@@ -158,6 +187,7 @@ def audit_dataset(
     all_games = _Summary()
     groups = {split: _Summary() for split in dataset.SPLITS}
     policies = {policy: _Summary() for policy in dataset.POLICIES}
+    coverage = {policy: _TrainCoverage() for policy in policies}
     pairs = {(split, policy): _Summary() for split in groups for policy in policies}
     engine = None
     sources = {}
@@ -195,6 +225,8 @@ def audit_dataset(
             except (RuntimeError, ValueError) as exc:
                 raise ValueError(f"第 {number} 场重放失败，{exc}") from exc
         windows = Counter(map(_window, inputs))
+        if split == "train":
+            coverage[policy].add(inputs)
         for group in (all_games, groups[split], policies[policy], pairs[split, policy]):
             group.add(meta, windows, game["sha256"])
         del inputs, data, game
@@ -210,6 +242,7 @@ def audit_dataset(
         "replay": replay,
         "matched_runs": expected_runs is not None,
         "sources": sources,
+        "training_coverage": {policy: group.report() for policy, group in coverage.items()},
         **all_games.report(),
         "policies": {policy: group.report() for policy, group in policies.items()},
         "splits": {
