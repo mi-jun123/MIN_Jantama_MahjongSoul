@@ -1,11 +1,13 @@
-"""Sequential M5 audit, tamper detection and safe aggregate-only reports."""
+"""Serial and pooled M5 audits, tamper detection and aggregate-only reports."""
 
 import gzip
 import hashlib
 import json
+import pickle
 import runpy
 import shutil
 import sys
+from contextlib import nullcontext
 from pathlib import Path
 
 import pytest
@@ -130,6 +132,49 @@ def test_training_offers_do_not_count_duplicates_or_actual_choices():
     assert report["decisions_by_offer"] == {"chi": 1, "pon": 1, "none": 1, "dahai": 2}
     assert report["games_by_offer"]["dahai"] == 1
     assert report["discard_choices_by_riichi_opponents"] == [0, 0, 1, 0]
+
+
+class _FakePool:
+    """Finish tasks in reverse order, then yield in the original order."""
+
+    def __init__(self):
+        self.reports = []
+        self.checks = 0
+
+    def checkpoint(self):
+        self.checks += 1
+
+    def progress(self, done, total):
+        self.reports.append((done, total))
+
+    def map(self, fn, tasks):
+        completed = []
+        for task in reversed(list(tasks)):
+            number, path, replay = task
+            assert isinstance(number, int) and isinstance(path, Path) and isinstance(replay, bool)
+            result = pickle.loads(pickle.dumps(fn(task, None)))
+            assert (result.coverage is not None) == (path.parent.name == "train")
+            assert not {"samples", "input", "label", "hand", "actions"} & result.meta.keys()
+            completed.append(result)
+        yield from reversed(completed)
+
+
+def test_parallel_reports_are_identical_and_coverage_is_merged(tmp_path):
+    another = next(seed for seed in range(1, 100) if ds.split_for_seed(seed) == "train")
+    for game in (_fake(0), _fake(0, "mortal"), _fake(3, marker="S"), _fake(another, marker="N")):
+        _write(tmp_path, game)
+    pool = _FakePool()
+    serial = audit.audit_dataset(tmp_path)
+    parallel = audit.audit_dataset(tmp_path, pool=pool)
+    assert json.dumps(parallel) == json.dumps(serial)
+    assert parallel["training_coverage"]["rules"] == {
+        "decisions_by_offer": {"dahai": 8},
+        "games_by_offer": {"dahai": 2},
+        "discard_choices_by_riichi_opponents": [8, 0, 0, 0],
+    }
+    assert pool.checks >= 4 and pool.reports == [(i, 4) for i in range(1, 5)]
+    with pytest.raises(ValueError, match="同时"):
+        audit.audit_dataset(tmp_path, pool=pool, pace=pool)
 
 
 def test_copy_with_new_seed_and_changed_labels_still_fails(tmp_path):
@@ -260,6 +305,29 @@ def command(monkeypatch):
     return runpy.run_path(str(path))["main"]
 
 
+def test_cli_pool_forwards_limits_and_does_not_publish_failed_replay(tmp_path, command, monkeypatch):
+    root, output, stop = tmp_path / "data", tmp_path / "result.json", tmp_path / "pause"
+    _write(root, _fake(0))
+    pool = _FakePool()
+
+    def make_pool(ids, *, core_percent, stop_file):
+        assert ids == [0, 2, 4, 6] and core_percent == 42 and stop_file == stop
+        return nullcontext(pool)
+
+    monkeypatch.setitem(command.__globals__, "LocalPool", make_pool)
+    args = ["--root", str(root), "--cpu-ids", "0", "2", "4", "6", "--output", str(output)]
+    with pytest.raises(SystemExit) as failure:
+        command(args)
+    assert failure.value.code == 2 and not output.exists()
+    args.extend(["--low-impact", "--core-percent", "42", "--stop-file", str(stop)])
+    with pytest.raises(SystemExit) as failure:
+        command([*args, "--replay"])
+    assert failure.value.code == 2 and not output.exists()
+    command(args)
+    assert pool.reports == [(1, 1)]
+    assert json.loads(output.read_bytes()) == audit.audit_dataset(root)
+
+
 def test_cli_output_is_independent_and_never_clobbers(tmp_path, command, capsys):
     root = tmp_path / "source"
     path = _write(root, _fake(3))
@@ -287,6 +355,7 @@ def test_expected_build_requires_full_coverage_and_never_publishes_on_mismatch(
     command(args)
     result = json.loads(capsys.readouterr().out)
     assert result["matched_runs"] and not result["replay"]
+    assert audit.audit_dataset(root, pool=_FakePool(), expected_runs=[run]) == result
     assert result["sources"]["rules"]["code_sha256"] == run["code_sha256"]
     assert result["policies"]["rules"]["sha256"] == run["sha256"]
     assert not audit.audit_dataset(root)["matched_runs"]
@@ -307,7 +376,7 @@ def test_expected_build_requires_full_coverage_and_never_publishes_on_mismatch(
             command(args)
         assert failure.value.code == 2 and not report.exists()
     with pytest.raises(ValueError, match="重复"):
-        audit.audit_dataset(root, expected_runs=[run, run])
+        audit.audit_dataset(root, pool=_FakePool(), expected_runs=[run, run])
 
 
 def test_missing_or_extra_games_cannot_pass_a_completed_build_check(tmp_path):

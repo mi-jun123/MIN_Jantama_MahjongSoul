@@ -11,6 +11,37 @@ DEFAULT_CORE_PERCENT = 12
 MAX_CORE_PERCENT = 90
 
 
+def configure_process(cpu_ids: tuple[int, ...] | None, core_percent: int):
+    """Limit the calling CLI process to a subset of its inherited CPU set."""
+    if type(core_percent) is not int or not 1 <= core_percent <= MAX_CORE_PERCENT:
+        raise ValueError(f"低负载模式的单核占用目标应为 1 到 {MAX_CORE_PERCENT} 之间的整数")
+    try:
+        import psutil
+    except ImportError as exc:
+        raise RuntimeError("低负载模式需要 psutil，请先安装项目的 research 可选依赖") from exc
+    process = psutil.Process()
+    try:
+        cores = process.cpu_affinity()
+        if not cores:
+            raise RuntimeError("当前进程没有可用的逻辑处理器")
+        selected = [cores[0]] if cpu_ids is None else list(cpu_ids)
+        if not selected or any(type(i) is not int or i not in cores for i in selected):
+            raise ValueError("指定的逻辑处理器不在本进程的允许范围内")
+        if len(selected) != len(set(selected)):
+            raise ValueError("指定的逻辑处理器不能重复")
+        total = psutil.cpu_count() or len(cores)
+        process.cpu_affinity(selected)
+        priority = psutil.IDLE_PRIORITY_CLASS if os.name == "nt" else 19
+        process.nice(priority)
+        if set(process.cpu_affinity()) != set(selected) or process.nice() != priority:
+            raise RuntimeError("未能确认单核或指定处理器范围与低优先级限制，已停止")
+    except (AttributeError, OSError, psutil.Error) as exc:
+        raise RuntimeError("无法设置单核或指定处理器范围与低优先级，已停止以避免高负载运行") from exc
+    for key in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
+        os.environ[key] = "1"
+    return selected[0], total, psutil.cpu_percent
+
+
 class LowImpact:
     """Limit this CLI process, including native inference threads, until exit."""
 
@@ -20,42 +51,22 @@ class LowImpact:
         stop_file: Path | None = None,
         core_percent: int = DEFAULT_CORE_PERCENT,
         cpu_id: int | None = None,
+        cancelled=None,
     ):
-        if type(core_percent) is not int or not 1 <= core_percent <= MAX_CORE_PERCENT:
-            raise ValueError(f"低负载模式的单核占用目标应为 1 到 {MAX_CORE_PERCENT} 之间的整数")
         self.core_percent = core_percent
-        try:
-            import psutil
-        except ImportError as exc:
-            raise RuntimeError("低负载模式需要 psutil，请先安装项目的 research 可选依赖") from exc
-
         self.stop_file = stop_file
+        self._cancelled = cancelled
         self._check_stop()
-        process = psutil.Process()
-        try:
-            cores = process.cpu_affinity()
-            if not cores:
-                raise RuntimeError("当前进程没有可用的逻辑处理器")
-            if cpu_id is not None and (type(cpu_id) is not int or cpu_id not in cores):
-                raise ValueError("指定的逻辑处理器不在本进程的允许范围内")
-            self.core = cores[0] if cpu_id is None else cpu_id
-            self.total = psutil.cpu_count() or len(cores)
-            process.cpu_affinity([self.core])
-            priority = psutil.IDLE_PRIORITY_CLASS if os.name == "nt" else 19
-            process.nice(priority)
-            if process.cpu_affinity() != [self.core] or process.nice() != priority:
-                raise RuntimeError("未能确认单核和低优先级限制，采样已停止")
-        except (AttributeError, OSError, psutil.Error) as exc:
-            raise RuntimeError("无法设置单核和低优先级，已停止以避免高负载运行") from exc
-        for key in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
-            os.environ[key] = "1"
-        self._system_load = psutil.cpu_percent
+        ids = None if cpu_id is None else (cpu_id,)
+        self.core, self.total, self._system_load = configure_process(ids, core_percent)
         self._system_load()  # Discard the initial non-blocking sample.
         self._cpu_start = self._cpu = time.process_time()
         self._start = self._wall = self._sample = time.monotonic()
         self.busy_wait = 0.0
 
     def _check_stop(self):
+        if self._cancelled is not None and self._cancelled():
+            raise KeyboardInterrupt
         if self.stop_file is not None and self.stop_file.exists():
             raise KeyboardInterrupt
 

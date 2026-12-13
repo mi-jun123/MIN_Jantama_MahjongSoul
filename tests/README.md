@@ -38,6 +38,7 @@ $python = ".\.venv\Scripts\python.exe"
 | 评测脚本 | [test_evaluation.py](test_evaluation.py) · [test_bench_vision.py](test_bench_vision.py) | 缺失座位、混合引擎、区间重采样、错位牌列、标签格式及来源核验 |
 | M5 数据与运行资源 | [生成](test_research_dataset.py) · [限速](test_research_pace.py) · [审计](test_research_audit.py) | 跨分区、暗牌泄露、立直后非法鸣牌、损坏文件、版本冲突、忙时暂停、缺场、重算摘要后伪造动作或结算 |
 | 离线特征准备 | [编码](test_research_features.py) · [缓存](test_research_cache.py) | 同牌不同位置、赤五、鸣后食替、特征越界、动作和标签错位、审计不匹配、测试分区隔离和断点恢复 |
+| 多进程提速 | [并行流程](test_research_parallel.py) | 处理器重复或越界、中途中止、完整场次保留、串并行生成与审计摘要、缓存内容一致性 |
 
 ## 进阶验证
 

@@ -1,9 +1,11 @@
 """Feature caches are local, source-bound and safe to interrupt between games."""
 
 import gzip
+import hashlib
 import json
 import runpy
 import sys
+from contextlib import nullcontext
 from copy import deepcopy
 from pathlib import Path
 
@@ -191,6 +193,63 @@ def test_failed_publish_never_leaves_a_partial_file(short, monkeypatch):
     assert not list((short["cache_dir"] / "train").iterdir())
 
 
+class ReversePool:
+    """Complete files out of order, then yield in submission order like LocalPool."""
+
+    def __init__(self):
+        self.batches = []
+        self.progress_log = []
+
+    def checkpoint(self):
+        pass
+
+    def progress(self, number, total, created=None):
+        self.progress_log.append((number, total, created))
+
+    def map(self, fn, tasks):
+        tasks = list(tasks)
+        assert "<locals>" not in fn.__qualname__
+        for task in tasks:
+            fields = task if isinstance(task, tuple) else (task,)
+            assert all(v is None or isinstance(v, (Path, str, bytes)) for v in fields)
+        self.batches.append(len(tasks))
+        done = [fn(task, None) for task in reversed(tasks)]
+        yield from reversed(done)
+
+
+def test_parallel_preflight_and_build_match_ordered_serial_resume(short, verified):
+    _write_short(short["root"], verified[2], seed=1)
+    report = deepcopy(verified[1])
+    group = report["splits"]["train"]["policies"]["rules"]
+    digest = hashlib.sha256()
+    for game in dataset.iter_games(short["root"], "train", policy="rules"):
+        digest.update(bytes.fromhex(game["sha256"]))
+    group.update(games=2, samples=8, sha256="0" * 64)
+    pool = ReversePool()
+    with pytest.raises(ValueError, match="审计"):
+        cache.build_cache(**short, audit=report, pool=pool)
+    assert not short["cache_dir"].exists() and pool.batches == [2]
+    group["sha256"] = digest.hexdigest()
+    pool = ReversePool()
+    first = cache.build_cache(**short, audit=report, pool=pool)
+    assert pool.batches == [2, 2] and first["created"] == 2
+    assert pool.progress_log == [(1, 2, None), (2, 2, None), (1, 2, 1), (2, 2, 2)]
+    serial = cache.build_cache(**short, audit=report)
+    assert serial["reused"] == 2 and serial["sha256"] == first["sha256"]
+    assert cache.build_cache(**short, audit=report, pool=pool) == serial
+
+
+def test_parallel_rejects_mixed_provenance_without_report(short, verified):
+    changed = deepcopy(verified[2])
+    changed["meta"]["code_sha256"] = "e" * 64
+    _write_short(short["root"], changed, seed=1)
+    with pytest.raises(ValueError, match="同时"):
+        cache.build_cache(**short, pace=ReversePool(), pool=ReversePool())
+    with pytest.raises(ValueError, match="版本"):
+        cache.build_cache(**short, pool=ReversePool())
+    assert not short["cache_dir"].exists()
+
+
 def test_cli_explicit_selection_pacing_and_stop(short, monkeypatch, capsys):
     monkeypatch.setattr(sys, "path", sys.path.copy())
     command = runpy.run_path(str(Path(__file__).resolve().parents[1] / "scripts" / "cache_features.py"))[
@@ -217,3 +276,15 @@ def test_cli_explicit_selection_pacing_and_stop(short, monkeypatch, capsys):
     stop.unlink()
     command([*args, "--stop-file", str(stop)])
     assert json.loads(capsys.readouterr().out)["created"] == 1
+
+    def launch(ids, *, core_percent, stop_file):
+        assert ids == [0, 2, 4, 6] and core_percent == 75 and stop_file == stop
+        return nullcontext(ReversePool())
+
+    monkeypatch.setitem(command.__globals__, "LocalPool", launch)
+    with pytest.raises(SystemExit) as conflict:
+        command([*args, "--cpu-ids", "0", "2"])
+    assert conflict.value.code == 2
+    args = [*base, "--split", "train", "--policy", "rules", "--stop-file", str(stop)]
+    command([*args, "--core-percent", "75", "--cpu-ids", "0", "2", "4", "6"])
+    assert json.loads(capsys.readouterr().out)["reused"] == 1

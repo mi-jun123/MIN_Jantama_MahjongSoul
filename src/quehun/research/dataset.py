@@ -26,6 +26,7 @@ from ..game import Game, SeatObservation
 from ..game.view import snapshot
 from ..mortal.artifacts import POLICY
 from .pace import LowImpact
+from .parallel import LocalPool
 
 VERSION = 1
 DEFAULT_ROOT = Path("data/research/v1")
@@ -595,6 +596,12 @@ def _ordered_games(run, seeds: range, workers: int) -> Iterator[tuple[str, int, 
                 pending.append(pool.submit(run, seed))
 
 
+def _limited_game(seed: int, pace: LowImpact, *, root: Path, source: dict):
+    result = _one_game(seed, root=root, source=source, pace=pace)
+    pace.checkpoint(rest=result[3])
+    return result
+
+
 def build_dataset(
     root: Path | str = DEFAULT_ROOT,
     *,
@@ -603,6 +610,7 @@ def build_dataset(
     policy: str = "rules",
     workers: int = 1,
     pace: LowImpact | None = None,
+    pool: LocalPool | None = None,
 ) -> dict:
     """Build or resume a consecutive seed range. One independent file per game."""
     _require(policy in POLICIES, "未知本地策略")
@@ -612,13 +620,18 @@ def build_dataset(
     )
     _require(type(workers) is int and workers > 0, "进程数必须是正整数")
     _require(pace is None or workers == 1, "低负载模式只允许单进程，请去掉 --workers 或指定为 1")
+    _require(pool is None or (workers == 1 and pace is None), "限速并行不能与其他进程设置混用")
     source = _provenance(policy)
     run = partial(_one_game, root=Path(root), source=source, pace=pace)
     splits = {name: {"games": 0, "samples": 0} for name in SPLITS}
     digest = hashlib.sha256()
     created = 0
     seed_range = range(first_seed, first_seed + seeds)
-    outputs = _ordered_games(run, seed_range, min(seeds, workers))
+    if pool is not None:
+        limited = partial(_limited_game, root=Path(root), source=source)
+        outputs = pool.map(limited, seed_range)
+    else:
+        outputs = _ordered_games(run, seed_range, min(seeds, workers))
     for finished, (split, count, checksum, new) in enumerate(outputs, start=1):
         created += new
         digest.update(bytes.fromhex(checksum))
@@ -627,6 +640,8 @@ def build_dataset(
         if pace:
             pace.checkpoint(rest=new and finished < seeds)
             pace.progress(finished, seeds, created)
+        if pool is not None:
+            pool.progress(finished, seeds, created)
     return {
         **source,
         "first_seed": first_seed,

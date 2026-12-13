@@ -8,7 +8,7 @@ import os
 import tempfile
 import zipfile
 import zlib
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from importlib.metadata import version
 from pathlib import Path
 from typing import NamedTuple
@@ -18,6 +18,7 @@ import numpy as np
 from .. import analysis
 from . import dataset, features
 from .pace import LowImpact
+from .parallel import LocalPool, ordered
 
 DEFAULT_CACHE = Path("data/research/cache-v1")
 CACHE_VERSION = 1
@@ -53,7 +54,7 @@ def _plan(root: Path, cache: Path, split: str, policy: str) -> dict[Path, tuple]
             raise ValueError("数据分区包含链接或异常文件")
         stat = path.stat()
         dest = target / (path.name.removesuffix(".json.gz") + ".npz")
-        files[dest] = (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns)
+        files[dest] = (path, stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns)
     if not files:
         raise ValueError("所选策略和分区没有完整场次")
     for path in target.glob(f"{policy}-*.npz"):
@@ -198,13 +199,31 @@ def iter_cached_games(
         raise ValueError("读取期间原始数据发生变化")
 
 
+def _source_id(meta: dict) -> bytes:
+    source = {k: v for k, v in meta.items() if k not in {"seed", "split", "decisions"}}
+    return hashlib.sha256(json.dumps(source, sort_keys=True).encode()).digest()
+
+
+def _inspect(path: Path, pace: LowImpact | None) -> tuple[bytes, str, int]:
+    game = dataset.load_game(path)
+    if pace:
+        pace.checkpoint()
+    return _source_id(game["meta"]), game["sha256"], len(game["samples"])
+
+
 def _verify_audit(
-    audit: dict, source: Path, split: str, policy: str, count: int, pace: LowImpact | None
+    audit: dict,
+    paths: list[Path],
+    split: str,
+    policy: str,
+    pace: LowImpact | None,
+    pool: LocalPool | None,
 ) -> list[str]:
     """Verify the full selected group before creating even its first cache file."""
+    count = len(paths)
     try:
         expected = audit["splits"][split]["policies"][policy]
-        origin = audit["sources"][policy]
+        origin = hashlib.sha256(json.dumps(audit["sources"][policy], sort_keys=True).encode()).digest()
         if (
             type(audit["audit_version"]) is not int
             or audit["audit_version"] != 1
@@ -221,16 +240,16 @@ def _verify_audit(
     digest = hashlib.sha256()
     checked = []
     samples = 0
-    for game in dataset.iter_games(source, split, policy=policy):
-        meta = {k: v for k, v in game["meta"].items() if k not in {"seed", "split", "decisions"}}
-        if json.dumps(origin, sort_keys=True) != json.dumps(meta, sort_keys=True):
+    controller = pool or pace
+    for signature, checksum, rows in ordered(_inspect, paths, pace=pace, pool=pool):
+        if signature != origin:
             raise ValueError("对局生成版本与审计报告不符")
-        checked.append(game["sha256"])
-        digest.update(bytes.fromhex(game["sha256"]))
-        samples += len(game["samples"])
-        if pace:
-            pace.checkpoint()
-            pace.progress(len(checked), count)
+        checked.append(checksum)
+        digest.update(bytes.fromhex(checksum))
+        samples += rows
+        if controller:
+            controller.checkpoint()
+            controller.progress(len(checked), count)
     if (
         len(checked) != count
         or samples != expected["samples"]
@@ -240,6 +259,28 @@ def _verify_audit(
     return checked
 
 
+def _cache_one(
+    task: tuple[Path, Path, str | None, bytes | None], pace: LowImpact | None
+) -> tuple[bool, bytes, str, int, int]:
+    """Only paths and fingerprints cross the process boundary."""
+    source, path, expected, origin = task
+    game = dataset.load_game(source)
+    if pace:
+        pace.checkpoint()
+    if expected is not None and game["sha256"] != expected:
+        raise ValueError("缓存期间原始数据与审计结果发生偏差")
+    if origin is not None and _source_id(game["meta"]) != origin:
+        raise ValueError("同一策略混用了不同生成版本")
+    ref = _reference(game)
+    if path.exists():
+        new, checksum = False, _read(path, ref)[1]
+    else:
+        new, checksum = _publish(path, _encode(game, ref, pace), ref)
+    if pace:
+        pace.checkpoint()
+    return new, checksum, game["sha256"], len(ref["choice"]), int(ref["offsets"][-1])
+
+
 def build_cache(
     root: Path | str = dataset.DEFAULT_ROOT,
     *,
@@ -247,37 +288,40 @@ def build_cache(
     policy: str,
     cache_dir: Path | str = DEFAULT_CACHE,
     pace: LowImpact | None = None,
+    pool: LocalPool | None = None,
     audit: dict | None = None,
 ) -> dict:
     """Encode or verify a complete partition, publishing one match at a time."""
+    if pace is not None and pool is not None:
+        raise ValueError("单进程限速与并行池不能同时指定")
+    controller = pool or pace
     source, target = Path(root).resolve(), Path(cache_dir).resolve()
     files = _plan(source, target, split, policy)
-    checked = None
+    paths = [item[0] for item in files.values()]
+    checked: Sequence[str | None] = [None] * len(files)
+    origin = None
     if audit is not None:
-        checked = _verify_audit(audit, source, split, policy, len(files), pace)
+        checked = _verify_audit(audit, paths, split, policy, pace, pool)
         if _plan(source, target, split, policy) != files:
             raise ValueError("审计核对期间原始数据发生变化")
+    elif len(files) > 1:
+        # Without an audit use the first match's provenance as the baseline
+        # for every worker, as dataset.iter_games does in serial order.
+        (baseline,) = ordered(_inspect, paths[:1], pace=pace, pool=pool)
+        origin = baseline[0]
     original, cached = hashlib.sha256(), hashlib.sha256()
     created = samples = actions = 0
-    games = dataset.iter_games(source, split, policy=policy)
-    for number, (path, game) in enumerate(zip(files, games, strict=True), 1):
-        if pace:
-            pace.checkpoint()
-        if checked is not None and game["sha256"] != checked[number - 1]:
-            raise ValueError("缓存期间原始数据与审计结果发生偏差")
-        ref = _reference(game)
-        if path.exists():
-            checksum = _read(path, ref)[1]
-        else:
-            new, checksum = _publish(path, _encode(game, ref, pace), ref)
-            created += new
-        original.update(bytes.fromhex(game["sha256"]))
+    tasks = [(src, dest, sha, origin) for src, dest, sha in zip(paths, files, checked, strict=True)]
+    results = ordered(_cache_one, tasks, pace=pace, pool=pool)
+    for number, (new, checksum, source_hash, rows, moves) in enumerate(results, 1):
+        original.update(bytes.fromhex(source_hash))
         cached.update(checksum)
-        samples += len(ref["choice"])
-        actions += int(ref["offsets"][-1])
-        if pace:
-            pace.checkpoint()
-            pace.progress(number, len(files), created)
+        created += new
+        samples += rows
+        actions += moves
+        if controller:
+            controller.checkpoint()
+            controller.progress(number, len(files), created)
     if _plan(source, target, split, policy) != files:
         raise ValueError("缓存期间原始数据发生变化")
     return {

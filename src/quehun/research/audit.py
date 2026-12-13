@@ -1,4 +1,4 @@
-"""Read-only integrity checks for M5 self-play files, one match at a time."""
+"""Read-only integrity checks for M5 self-play files, aggregated in canonical order."""
 
 from __future__ import annotations
 
@@ -7,13 +7,15 @@ import json
 from collections import Counter
 from collections.abc import Sequence
 from pathlib import Path
+from typing import NamedTuple
 
 from ..game import Game, SeatObservation
 from . import dataset
 from .pace import LowImpact
+from .parallel import LocalPool, ordered
 
 
-def _inventory(root: Path, pace: LowImpact | None) -> dict[Path, tuple]:
+def _inventory(root: Path, pace: LowImpact | LocalPool | None) -> dict[Path, tuple]:
     """Do not silently skip a misplaced, unfinished or replaced game."""
     files = {}
     for folder in root.iterdir():
@@ -132,12 +134,61 @@ class _TrainCoverage:
                 self.discard_options[sum(state["riichi"][1:])] += 1
         self.games.update(offered)
 
+    def merge(self, other: _TrainCoverage) -> None:
+        self.decisions.update(other.decisions)
+        self.games.update(other.games)
+        for i, count in enumerate(other.discard_options):
+            self.discard_options[i] += count
+
     def report(self) -> dict:
         return {
             "decisions_by_offer": dict(sorted(self.decisions.items())),
             "games_by_offer": dict(sorted(self.games.items())),
             "discard_choices_by_riichi_opponents": self.discard_options,
         }
+
+
+class _Verified(NamedTuple):
+    """Only metadata, counts and digests cross the process boundary."""
+
+    meta: dict
+    windows: Counter
+    checksum: str
+    fingerprint: bytes
+    coverage: _TrainCoverage | None
+
+
+def _inspect(task: tuple[int, Path, bool], pace: LowImpact | None) -> _Verified:
+    number, path, replay = task
+    if pace:
+        pace.checkpoint()
+    try:
+        game = dataset.load_game(path)
+    except (ValueError, TypeError, KeyError, IndexError, OverflowError) as exc:
+        raise ValueError(f"第 {number} 场未通过文件、分区或样本校验") from exc
+    if replay:
+        try:
+            _replay(game, pace)
+        except (RuntimeError, ValueError) as exc:
+            raise ValueError(f"第 {number} 场重放失败，{exc}") from exc
+
+    # Fingerprint the observable sequence separately from metadata and labels.
+    inputs = [row["input"] for row in game["samples"]]
+    data = json.dumps(inputs, sort_keys=True, separators=(",", ":")).encode("ascii")
+    coverage = None
+    if game["meta"]["split"] == "train":
+        coverage = _TrainCoverage()
+        coverage.add(inputs)
+    result = _Verified(
+        game["meta"],
+        Counter(map(_window, inputs)),
+        game["sha256"],
+        hashlib.sha256(data).digest(),
+        coverage,
+    )
+    if pace:
+        pace.checkpoint()
+    return result
 
 
 def _check_runs(
@@ -179,11 +230,15 @@ def audit_dataset(
     *,
     replay: bool = False,
     pace: LowImpact | None = None,
+    pool: LocalPool | None = None,
     expected_runs: Sequence[dict] | None = None,
 ) -> dict:
     """Verify a stationary dataset without disclosing labels, moves or individual seeds."""
+    if pace is not None and pool is not None:
+        raise ValueError("审计不能同时指定单进程限速和进程池")
+    controller = pool or pace
     root = Path(root).resolve(strict=True)
-    files = _inventory(root, pace)
+    files = _inventory(root, controller)
     all_games = _Summary()
     groups = {split: _Summary() for split in dataset.SPLITS}
     policies = {policy: _Summary() for policy in dataset.POLICIES}
@@ -192,14 +247,11 @@ def audit_dataset(
     engine = None
     sources = {}
     trajectories = {}
-    for number, path in enumerate(sorted(files, key=lambda p: p.name), 1):
-        if pace:
-            pace.checkpoint()
-        try:
-            game = dataset.load_game(path)
-        except (ValueError, TypeError, KeyError, IndexError, OverflowError) as exc:
-            raise ValueError(f"第 {number} 场未通过文件、分区或样本校验") from exc
-        meta = game["meta"]
+    paths = sorted(files, key=lambda p: p.name)
+    tasks = ((i, path, replay) for i, path in enumerate(paths, 1))
+    results = ordered(_inspect, tasks, pace=pace, pool=pool)
+    for number, result in enumerate(results, 1):
+        meta = result.meta
         policy, split, seed = meta["policy"], meta["split"], meta["seed"]
         versions = meta["versions"]
         common = (versions["python"], versions["riichienv"])
@@ -212,30 +264,18 @@ def audit_dataset(
         if seed in policies[policy].seeds or dataset.split_for_seed(seed) != split:
             raise ValueError("策略和种子重复，或同一种子跨越分区")
 
-        # Metadata and targets can be changed and rehashed. Check the public
-        # observation sequence separately. Both policies may share a wall.
-        inputs = [row["input"] for row in game["samples"]]
-        data = json.dumps(inputs, sort_keys=True, separators=(",", ":")).encode("ascii")
-        fingerprint = hashlib.sha256(data).digest()
-        if trajectories.setdefault(fingerprint, seed) != seed:
+        if trajectories.setdefault(result.fingerprint, seed) != seed:
             raise ValueError("不同种子出现完全重复的整场可见局面")
-        if replay:
-            try:
-                _replay(game, pace)
-            except (RuntimeError, ValueError) as exc:
-                raise ValueError(f"第 {number} 场重放失败，{exc}") from exc
-        windows = Counter(map(_window, inputs))
-        if split == "train":
-            coverage[policy].add(inputs)
+        if result.coverage is not None:
+            coverage[policy].merge(result.coverage)
         for group in (all_games, groups[split], policies[policy], pairs[split, policy]):
-            group.add(meta, windows, game["sha256"])
-        del inputs, data, game
-        if pace:
-            pace.checkpoint()
-            pace.progress(number, len(files))
+            group.add(meta, result.windows, result.checksum)
+        if controller:
+            controller.checkpoint()
+            controller.progress(number, len(files))
     if expected_runs is not None:
         _check_runs(expected_runs, sources, policies, pairs)
-    if files != _inventory(root, pace):
+    if files != _inventory(root, controller):
         raise ValueError("审计期间数据集发生变化，请待采样结束后重新审计")
     return {
         "audit_version": 1,

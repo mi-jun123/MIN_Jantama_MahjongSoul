@@ -1,4 +1,4 @@
-"""Audit a fixed M5 dataset serially, optionally replaying every match."""
+"""Audit a fixed M5 dataset, optionally replaying every match on selected cores."""
 
 import argparse
 import json
@@ -11,6 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from quehun.research.audit import audit_dataset  # noqa: E402
 from quehun.research.dataset import DEFAULT_ROOT  # noqa: E402
 from quehun.research.pace import DEFAULT_CORE_PERCENT, LowImpact  # noqa: E402
+from quehun.research.parallel import LocalPool  # noqa: E402
 
 
 def _output_path(path: Path, root: Path) -> Path:
@@ -52,24 +53,29 @@ def main(argv: list[str] | None = None) -> None:
         action="append",
         help="完整生成摘要文件，每种策略提供一次并覆盖所有场次",
     )
-    parser.add_argument("--low-impact", action="store_true", help="单核低优先级，系统繁忙时暂停")
+    parser.add_argument("--low-impact", action="store_true", help="低优先级，默认单核，系统繁忙时暂停")
+    parser.add_argument(
+        "--cpu-ids", type=int, nargs="+", help="并行审计使用的逻辑处理器编号，至少两个不同编号"
+    )
     parser.add_argument(
         "--core-percent", type=int, help=f"低负载模式的单核平均占用目标，默认 {DEFAULT_CORE_PERCENT}%%"
     )
     parser.add_argument("--stop-file", type=Path, help="低负载模式下，出现该文件即停止")
     args = parser.parse_args(argv)
-    if (args.stop_file or args.core_percent is not None) and not args.low_impact:
-        parser.error("--stop-file 和 --core-percent 需要 --low-impact")
+    if (args.cpu_ids or args.stop_file or args.core_percent is not None) and not args.low_impact:
+        parser.error("--cpu-ids、--stop-file 和 --core-percent 需要 --low-impact")
     try:
-        pace = None
-        if args.low_impact:
-            percent = args.core_percent if args.core_percent is not None else DEFAULT_CORE_PERCENT
-            pace = LowImpact(stop_file=args.stop_file, core_percent=percent)
         target = _output_path(args.output, args.root) if args.output else None
         expected = None
         if args.expect_run:
             expected = [json.loads(path.read_bytes()) for path in args.expect_run]
-        summary = audit_dataset(args.root, replay=args.replay, pace=pace, expected_runs=expected)
+        percent = args.core_percent if args.core_percent is not None else DEFAULT_CORE_PERCENT
+        if args.cpu_ids:
+            with LocalPool(args.cpu_ids, core_percent=percent, stop_file=args.stop_file) as pool:
+                summary = audit_dataset(args.root, replay=args.replay, pool=pool, expected_runs=expected)
+        else:
+            pace = LowImpact(stop_file=args.stop_file, core_percent=percent) if args.low_impact else None
+            summary = audit_dataset(args.root, replay=args.replay, pace=pace, expected_runs=expected)
         report = json.dumps(summary, ensure_ascii=False, indent=2)
         if target:
             _publish(target, report)
