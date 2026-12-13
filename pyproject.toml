@@ -15,6 +15,7 @@ dependencies = [
 
 [project.optional-dependencies]
 research = ["psutil==7.2.2"]
+pilot = ["psutil==7.2.2", "numpy==2.4.6", "torch==2.10.0"]
 dev = [
     "httpx2==2.18.1",
     "pytest==9.2.0",
