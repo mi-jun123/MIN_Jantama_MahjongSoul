@@ -25,13 +25,15 @@ from ..coach import Coach
 from ..game import Game, SeatObservation
 from ..game.view import snapshot
 from ..mortal.artifacts import POLICY
+from .lineups import MIXED, choose_style, lineup
 from .pace import LowImpact
 from .parallel import LocalPool
 
 VERSION = 1
 DEFAULT_ROOT = Path("data/research/v1")
+VARIETY_ROOT = Path("data/research/variety-v1")
 SPLITS = ("train", "validation", "test")
-POLICIES = ("rules", "mortal")
+POLICIES = ("rules", "mortal", *MIXED)
 _MODE = "4p-red-half"
 _RULES = "GameRule.default_mjsoul"
 _MAX_BYTES = 64 * 1024 * 1024
@@ -116,9 +118,11 @@ def visible_input(obs: SeatObservation) -> dict:
 def _provenance(policy: str) -> dict:
     files = ["game/__init__.py", "game/view.py", "coach.py", "analysis.py"]
     packages = ["riichienv"]
-    if policy == "mortal":
+    if policy == "mortal" or policy in MIXED:
         files += ["mortal/policy.py", "mortal/artifacts.py"]
         packages += ["mjai", "onnxruntime", "numpy"]
+    if policy in MIXED:
+        files += ["research/lineups.py"]
     digest = hashlib.sha256()
     for name in files:
         source = (Path(__file__).resolve().parents[1] / name).read_text(encoding="utf-8")
@@ -129,7 +133,7 @@ def _provenance(policy: str) -> dict:
         "game_mode": _MODE,
         "rules": _RULES,
         "policy": policy,
-        "model_sha256": POLICY.sha256 if policy == "mortal" else None,
+        "model_sha256": POLICY.sha256 if policy == "mortal" or policy in MIXED else None,
         "code_sha256": digest.hexdigest(),
         "versions": {"python": platform.python_version(), **{p: version(p) for p in packages}},
     }
@@ -141,17 +145,24 @@ def _ranks(scores: list[int]) -> list[int]:
 
 
 def _simulate(seed: int, policy: str, pace: LowImpact | None = None) -> list[dict]:
-    coach = Coach("auto" if policy == "mortal" else "rules")
-    if policy == "mortal" and coach.model is None:
+    roles = lineup(policy, seed)
+    use_model = "mortal" in roles
+    coach = Coach("auto" if use_model else "rules")
+    if use_model and coach.model is None:
         raise RuntimeError("Mortal 模型不可用，禁止降级采样")
+    rules = Coach("rules") if policy in MIXED else coach
     rows = []
 
     def choose(obs: SeatObservation) -> int:
         if pace:
             pace.checkpoint()
         features = visible_input(obs)
-        index = coach.choose(obs)
-        if coach.fallbacks or (policy == "mortal" and coach.model is None):
+        role = roles[obs.player_id]
+        if role in ("caller", "closed"):
+            index = choose_style(role, obs)
+        else:
+            index = (coach if role == "mortal" else rules).choose(obs)
+        if coach.fallbacks or (use_model and coach.model is None):
             raise RuntimeError("Mortal 推理发生降级，整场作废")
         rows.append({"input": features, "label": {"action": index}})
         return index
@@ -429,7 +440,7 @@ def _validate_game(meta: dict, rows: list[dict]) -> None:
         meta["policy"] in POLICIES and meta["split"] == split_for_seed(meta["seed"]),
         "策略或整场分区有误",
     )
-    mortal = meta["policy"] == "mortal"
+    mortal = meta["policy"] == "mortal" or meta["policy"] in MIXED
     _require(meta["model_sha256"] == (POLICY.sha256 if mortal else None), "模型指纹有误")
     _require(
         type(meta["code_sha256"]) is str and re.fullmatch("[0-9a-f]{64}", meta["code_sha256"]),
@@ -614,6 +625,11 @@ def build_dataset(
 ) -> dict:
     """Build or resume a consecutive seed range. One independent file per game."""
     _require(policy in POLICIES, "未知本地策略")
+    if policy in MIXED:
+        _require(
+            Path(root).resolve() != DEFAULT_ROOT.resolve(),
+            "混合阵容请使用独立目录，如 --root data/research/variety-v1",
+        )
     _require(
         _int(first_seed, 0, 2**64 - 1) and _int(seeds, 1, 2**64 - first_seed),
         "需要至少一个有效的 64 位无符号种子",

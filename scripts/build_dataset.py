@@ -21,7 +21,10 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--first-seed", type=int, default=0, help="首个 64 位无符号种子")
     parser.add_argument("--seeds", type=int, default=1, help="连续种子数，默认 1")
     parser.add_argument(
-        "--policy", choices=POLICIES, default="rules", help="四家使用同一策略，默认 rules"
+        "--policy",
+        choices=POLICIES,
+        default="rules",
+        help="同策略 rules 或 mortal，混合阵容 mix0 到 mix3 需独立目录",
     )
     parser.add_argument("--workers", type=int, default=1, help="本地并行进程数，默认 1")
     parser.add_argument(

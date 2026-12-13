@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import NamedTuple
 
@@ -33,7 +33,12 @@ def _inventory(root: Path, pace: LowImpact | LocalPool | None) -> dict[Path, tup
     return files
 
 
-def _replay(game: dict, pace: LowImpact | None) -> None:
+def _replay(
+    game: dict,
+    pace: LowImpact | None,
+    *,
+    observer: Callable[[SeatObservation, dict, int], None] | None = None,
+) -> None:
     """Check the recorded trajectory. No policy or hidden wall is needed as input."""
     rows = game["samples"]
     cursor = 0
@@ -45,8 +50,11 @@ def _replay(game: dict, pace: LowImpact | None) -> None:
         if cursor == len(rows):
             raise ValueError("重放尚未结束，决策记录已用尽")
         row = rows[cursor]
-        if row["input"] != dataset.visible_input(obs):
+        current = dataset.visible_input(obs)
+        if row["input"] != current:
             raise ValueError(f"第 {cursor + 1} 个决策与重放的可见局面或合法动作不一致")
+        if observer is not None:
+            observer(obs, current, row["label"]["action"])
         cursor += 1
         return row["label"]["action"]
 
@@ -277,18 +285,20 @@ def audit_dataset(
         _check_runs(expected_runs, sources, policies, pairs)
     if files != _inventory(root, controller):
         raise ValueError("审计期间数据集发生变化，请待采样结束后重新审计")
+    # Preserve the original v1 JSON when no mixed lineups were collected.
+    reported = [p for p in policies if p not in dataset.MIXED or policies[p].games]
     return {
         "audit_version": 1,
         "replay": replay,
         "matched_runs": expected_runs is not None,
         "sources": sources,
-        "training_coverage": {policy: group.report() for policy, group in coverage.items()},
+        "training_coverage": {policy: coverage[policy].report() for policy in reported},
         **all_games.report(),
-        "policies": {policy: group.report() for policy, group in policies.items()},
+        "policies": {policy: policies[policy].report() for policy in reported},
         "splits": {
             split: {
                 **group.report(),
-                "policies": {policy: pairs[split, policy].report() for policy in policies},
+                "policies": {policy: pairs[split, policy].report() for policy in reported},
             }
             for split, group in groups.items()
         },

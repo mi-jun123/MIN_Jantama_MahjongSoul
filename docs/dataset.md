@@ -53,7 +53,7 @@ New-Item -ItemType File -Path reports/m5.pause
 | 参数 | 取值与默认值 |
 |---|---|
 | `--root` | 默认 `data/research/v1`，位于 Git 已忽略的 `data/` 下。每项正式实验建议单独建目录。 |
-| `--policy` | `rules` 为默认值，也可指定 `mortal`。同一场四家采用相同策略。 |
+| `--policy` | `rules` 为默认值，和 `mortal` 均为四家同策略。另可选 [`mix0` 到 `mix3`](lineups.md)，用独立目录采集四种风格同桌的对局。 |
 | `--first-seed` | 默认 0。整个连续区间须在无符号 64 位范围内。 |
 | `--seeds` | 连续种子数，默认 1。每个种子每种策略恰好一场。 |
 | `--workers` | 默认 1。不同进程并行生成不同场次，Mortal 每个进程单独占用模型内存。 |

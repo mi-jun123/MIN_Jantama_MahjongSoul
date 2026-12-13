@@ -11,7 +11,7 @@ $python = ".\.venv-research\Scripts\python.exe"
 & $python scripts/cache_features.py --split train --policy mortal --audit reports/m5-audit-verified.json --stop-file reports/m5.pause
 ```
 
-- 必须指定单个分区 `train` 或 `validation` 和单个策略 `rules` 或 `mortal`。工具不接受测试分区。不同分区或策略分次运行。
+- 必须指定单个分区 `train` 或 `validation` 和单个策略 `rules`、`mortal` 或 [`mix0` 到 `mix3`](lineups.md)。工具不接受测试分区。不同分区或策略分次运行。混合阵容按场缓存四家，作为示范使用时另行筛选 Mortal 座位。
 - `--root` 默认 `data/research/v1`。独立的 `--cache-dir` 默认 `data/research/cache-v1`。文件名为 `<split>/<policy>-<20 位种子>.npz`。两个根目录不能相互包含，缓存需要支持硬链接的本地文件系统。
 - 提供 `--audit` 时先核对报告版本、重放与完整采样摘要匹配状态，再逐场核对本次分区和策略的来源、场数、决策总数与聚合摘要。全部通过后才开始写缓存。写入时再次核对每一场来源摘要，结束时检查原始文件清单有无变化。可省略该选项做小样本验证，此时 `matched_audit` 为 `false`。
 - 默认按[单核低优先级](dataset.md)运行，选择第一个允许的逻辑核，单核 CPU 时间目标为 12%。可用 `--cpu-id` 指定允许的核，或用 `--core-percent` 调整目标。编码过程中按决策检查负载和中止请求。按 Ctrl+C 或创建指定停止文件后，已完成场次保留。移除自己创建的停止文件，再用原命令续跑。
