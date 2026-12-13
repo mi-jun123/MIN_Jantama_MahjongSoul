@@ -96,6 +96,20 @@ def test_configurable_fraction_and_busy_machine_pause_with_hysteresis(fake):
     assert not load
 
 
+def test_explicit_processor_for_separate_ranges_is_still_single_core(fake):
+    process, _, _ = fake
+    limiter = pace.LowImpact(cpu_id=7, core_percent=84)
+    assert process.allowed == [7] and limiter.core == 7
+    assert "CPU 7 / 24" in limiter.status()
+
+
+@pytest.mark.parametrize("cpu_id", [2, -1, False, 7.0, "7"])
+def test_never_widen_the_inherited_affinity(fake, cpu_id):
+    with pytest.raises(ValueError, match="允许范围"):
+        pace.LowImpact(cpu_id=cpu_id)
+    assert fake[0].allowed == [3, 7, 9] and fake[0].priority is None
+
+
 @pytest.mark.parametrize("percent", [48, 84, 90])
 def test_higher_budget_stays_on_one_core_and_preserves_rest(fake, percent):
     process, clock, _ = fake

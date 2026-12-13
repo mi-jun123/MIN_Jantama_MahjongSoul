@@ -14,7 +14,13 @@ MAX_CORE_PERCENT = 90
 class LowImpact:
     """Limit this CLI process, including native inference threads, until exit."""
 
-    def __init__(self, *, stop_file: Path | None = None, core_percent: int = DEFAULT_CORE_PERCENT):
+    def __init__(
+        self,
+        *,
+        stop_file: Path | None = None,
+        core_percent: int = DEFAULT_CORE_PERCENT,
+        cpu_id: int | None = None,
+    ):
         if type(core_percent) is not int or not 1 <= core_percent <= MAX_CORE_PERCENT:
             raise ValueError(f"低负载模式的单核占用目标应为 1 到 {MAX_CORE_PERCENT} 之间的整数")
         self.core_percent = core_percent
@@ -30,7 +36,9 @@ class LowImpact:
             cores = process.cpu_affinity()
             if not cores:
                 raise RuntimeError("当前进程没有可用的逻辑处理器")
-            self.core = cores[0]
+            if cpu_id is not None and (type(cpu_id) is not int or cpu_id not in cores):
+                raise ValueError("指定的逻辑处理器不在本进程的允许范围内")
+            self.core = cores[0] if cpu_id is None else cpu_id
             self.total = psutil.cpu_count() or len(cores)
             process.cpu_affinity([self.core])
             priority = psutil.IDLE_PRIORITY_CLASS if os.name == "nt" else 19

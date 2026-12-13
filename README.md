@@ -73,6 +73,7 @@ python -m venv .venv
 | [实测结果](docs/field-test.md) · [测试方法](tests/README.md) | 真实桌面验收、悬停回归、整场配对和真人对照 |
 | [数据来源与架构](docs/architecture.md) · [本地接口](docs/api.md) | 图像、本人可见事件、规则状态和权限边界 |
 | [策略与训练](docs/strategy.md) · [本地模型](docs/model.md) | 长期 PT、避四、役满优先级、输入输出与模型版本 |
+| [研究进度](docs/handoff.md) · [离线采样](docs/dataset.md) · [整批审计](docs/audit.md) | M5 四人南场模拟、CPU 限速、中断续接与逐场重放 |
 | [参考项目](docs/references.md) · [MahjongCopilot 源码笔记](docs/mahjong-copilot.md) | 第三方组件、可见事件、同步和推荐时机 |
 
 模型、个人手牌、实测数据、截图样本和运行报告不入 Git。文档中的两张示意图均取自本项目的本地示例。

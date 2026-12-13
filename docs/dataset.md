@@ -25,6 +25,19 @@ New-Item -ItemType File -Path reports/m5.pause
 
 确认要恢复时，移除自己创建的 `reports/m5.pause`，重新执行原命令。已经存在的文件由程序逐场验证，范围包含已完成和待补齐的种子。完整区间跑完后，保留标准输出的 JSON 文件做[整批审计及重放](audit.md)。
 
+### 双进程提速
+
+机器空闲时可以把连续范围分成两段，分别在两个终端跑一个低优先级进程。下例从种子 10000 到 10511，适合前面约 200 场已有文件的情况。两个终端都在项目目录中执行，各用一个允许的逻辑处理器，共用停止标记。CPU 编号从 0 开始，仅在该编号可用时运行。每个进程都单独执行忙时暂停和限速，24 线程机器上的整机平均合计目标约为 7%，实际占用还会受休息和前台任务影响。
+
+```powershell
+# 终端一
+.\.venv-research\Scripts\python.exe scripts/build_dataset.py --policy mortal --first-seed 10000 --seeds 366 --low-impact --core-percent 84 --cpu-id 0 --stop-file reports/m5.pause
+# 终端二
+.\.venv-research\Scripts\python.exe scripts/build_dataset.py --policy mortal --first-seed 10366 --seeds 146 --low-impact --core-percent 84 --cpu-id 2 --stop-file reports/m5.pause
+```
+
+两段均结束后，再按 512 场完整区间运行一次获取总摘要。正常应得到 `created = 0`、`reused = 512`。不要相加两个区间的 SHA-256。当有进程被中断时，完整区间命令会自动补齐未写入的场次。
+
 ## 快速验证
 
 在项目根目录运行。默认使用规则策略，只需项目的基础依赖。下面用 7 个连续种子检查三个分区，再执行同一命令可以验证续跑。
@@ -49,6 +62,7 @@ New-Item -ItemType File -Path reports/m5.pause
 | `--workers` | 默认 1。不同进程并行生成不同场次，Mortal 每个进程单独占用模型内存。 |
 | `--low-impact` | 启用单核低优先级运行，只允许一个进程。 |
 | `--core-percent` | 低负载模式下单核平均 CPU 时间目标，默认 12，可选 1 到 90 之间的整数。 |
+| `--cpu-id` | 可选，仅限低负载模式。从进程已获准使用的逻辑处理器中选一个，默认用首个。 |
 | `--stop-file` | 可选的停止标记路径。低负载模式启动前和运行中均会检查。 |
 
 标准输出是本次请求范围的 JSON 摘要。`games` 包含 `created` 个新场次和 `reused` 个已核对场次。`samples` 统计非强制决策，`splits` 分别列出各分区的场数和决策数。一次调用的 `sha256` 按种子升序拼接每场的 32 字节摘要后再计算 SHA-256，进程数与断点位置不影响顺序。

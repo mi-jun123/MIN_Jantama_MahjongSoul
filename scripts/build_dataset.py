@@ -29,16 +29,19 @@ def main(argv: list[str] | None = None) -> None:
         "--core-percent", type=int, help=f"低负载模式的单核平均占用目标，默认 {DEFAULT_CORE_PERCENT}%%"
     )
     parser.add_argument("--stop-file", type=Path, help="低负载模式下，出现该文件即停止，保留已完成场次")
+    parser.add_argument("--cpu-id", type=int, help="单个逻辑处理器编号，默认使用进程允许的首个编号")
     args = parser.parse_args(argv)
     if args.low_impact and args.workers != 1:
         parser.error("低负载模式只支持 --workers 1")
-    if (args.stop_file or args.core_percent is not None) and not args.low_impact:
-        parser.error("--stop-file 和 --core-percent 需要 --low-impact")
+    if not args.low_impact and any(
+        value is not None for value in (args.stop_file, args.core_percent, args.cpu_id)
+    ):
+        parser.error("--stop-file、--core-percent 和 --cpu-id 需要 --low-impact")
     try:
         pace = None
         if args.low_impact:
             percent = args.core_percent if args.core_percent is not None else DEFAULT_CORE_PERCENT
-            pace = LowImpact(stop_file=args.stop_file, core_percent=percent)
+            pace = LowImpact(stop_file=args.stop_file, core_percent=percent, cpu_id=args.cpu_id)
         summary = build_dataset(
             args.root,
             first_seed=args.first_seed,
